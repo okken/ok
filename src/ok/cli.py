@@ -1,0 +1,56 @@
+"""Command line interface. Kept deliberately small."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+
+from ok import __version__
+from ok.report import Reporter
+from ok.runner import Options, run
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(prog="ok", description="Run tests. ok?")
+    p.add_argument("paths", nargs="*", default=["."], help="files or directories to search (default: .)")
+    p.add_argument(
+        "-n",
+        "--workers",
+        default="auto",
+        help="number of worker processes; 0 runs tests in this process (default: auto = CPU count)",
+    )
+    p.add_argument("-k", dest="keyword", help="only run tests whose id contains this text")
+    p.add_argument("-x", "--exitfirst", action="store_true", help="stop after the first failure")
+    p.add_argument("-s", dest="capture", action="store_false", help="don't capture print output")
+    p.add_argument("-v", "--verbose", action="store_true", help="one line per test")
+    p.add_argument("--version", action="version", version=f"ok {__version__}")
+    return p.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    if args.workers == "auto":
+        workers = os.cpu_count() or 1
+    else:
+        try:
+            workers = int(args.workers)
+        except ValueError:
+            print(f"ok: -n expects a number or 'auto', got {args.workers!r}", file=sys.stderr)
+            return 4
+    for path in args.paths:
+        if not os.path.exists(path):
+            print(f"ok: no such file or directory: {path}", file=sys.stderr)
+            return 4
+    opts = Options(
+        paths=args.paths,
+        workers=workers,
+        keyword=args.keyword,
+        exitfirst=args.exitfirst,
+        capture=args.capture,
+    )
+    return run(opts, Reporter(verbose=args.verbose)).exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
