@@ -1,0 +1,240 @@
+"""Run test items: import modules, set up fixtures, call tests, build results.
+
+An ``Executor`` is used either in the main process (``-n 0``) or inside each
+worker process. Results are plain dicts so they pickle cheaply.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import inspect
+import io
+import itertools
+import os
+import re
+import sys
+import time
+import traceback
+from contextlib import redirect_stderr, redirect_stdout
+from types import ModuleType
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from typing import Iterator
+
+from ok.api import Skipped
+from ok.discover import Item
+from ok.fixtures import BUILTINS, FixtureDef, FixtureError, FixtureManager, cleanup_tmp, fixtures_in
+
+PASSED, FAILED, ERROR, SKIPPED = "passed", "failed", "error", "skipped"
+CONFTEST = "conftest.py"
+
+
+class Executor:
+    def __init__(self, root: str, capture: bool = True, worker: str = "main"):
+        self.root = root
+        self.capture = capture
+        self.worker = worker
+        self.fixtures = FixtureManager()
+        self._modules: dict[str, ModuleType | BaseException] = {}
+        self._available: dict[str, dict[str, FixtureDef]] = {}
+
+    # --- importing ------------------------------------------------------
+
+    def _import(self, path: str) -> ModuleType:
+        cached = self._modules.get(path)
+        if isinstance(cached, BaseException):
+            raise cached
+        if cached is not None:
+            return cached
+        rel = os.path.relpath(path, self.root)
+        modname = "ok_tests." + re.sub(r"\W", "_", rel[:-3])
+        directory = os.path.dirname(path)
+        if directory not in sys.path:
+            sys.path.insert(0, directory)  # so tests can import helpers next to them
+        try:
+            spec = importlib.util.spec_from_file_location(modname, path)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[modname] = module
+            spec.loader.exec_module(module)
+        except BaseException as e:  # noqa: BLE001 - reported as an error for each test
+            self._modules[path] = e
+            raise
+        self._modules[path] = module
+        return module
+
+    def _conftests_for(self, path: str) -> list[str]:
+        """conftest.py files from the root (or the file's top dir) down to the file's dir."""
+        directory = os.path.dirname(path)
+        found = []
+        d = directory
+        while True:
+            candidate = os.path.join(d, CONFTEST)
+            if os.path.isfile(candidate):
+                found.append(candidate)
+            if d == self.root or os.path.dirname(d) == d or not d.startswith(self.root):
+                break
+            d = os.path.dirname(d)
+        return list(reversed(found))
+
+    def _fixtures_for(self, path: str, module: ModuleType) -> dict[str, FixtureDef]:
+        if path not in self._available:
+            available = dict(BUILTINS)
+            for conftest in self._conftests_for(path):
+                available.update(fixtures_in(vars(self._import(conftest)), conftest))
+            available.update(fixtures_in(vars(module), path))
+            self._available[path] = available
+        return self._available[path]
+
+    # --- running --------------------------------------------------------
+
+    def run(self, item: Item) -> Iterator[dict]:
+        """Run one item, yielding one result per parametrized case."""
+        start = time.perf_counter()
+        try:
+            module = self._import(item.path)
+            available = self._fixtures_for(item.path, module)
+            func = getattr(module, item.name)
+            if not callable(func):
+                raise TypeError(f"{item.name} is not a function")
+        except BaseException as e:  # noqa: BLE001
+            yield self._result(item.nodeid, item, ERROR, start, longrepr=_format_exc(e, "import"))
+            return
+
+        argnames = [
+            p.name
+            for p in inspect.signature(func).parameters.values()
+            if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) and p.default is p.empty
+        ]
+        for case_id, given in _cases(func):
+            nodeid = item.nodeid + (f"[{case_id}]" if case_id else "")
+            yield self._call(item, nodeid, func, argnames, available, given)
+
+    def _call(self, item, nodeid, func, argnames, available, given) -> dict:
+        start = time.perf_counter()
+        out = io.StringIO()
+        outcome, longrepr = PASSED, ""
+        with _maybe_capture(self.capture, out):
+            # setup
+            try:
+                kwargs = self.fixtures.resolve(argnames, available, item.path, given)
+            except Skipped as e:
+                outcome, longrepr = SKIPPED, str(e)
+            except BaseException as e:  # noqa: BLE001
+                outcome, longrepr = ERROR, _format_exc(e, "setup")
+            # call
+            if outcome == PASSED:
+                try:
+                    result = func(**kwargs)
+                    if inspect.iscoroutine(result):
+                        import asyncio  # imported lazily: it costs ~20ms at startup
+
+                        asyncio.run(result)
+                except Skipped as e:
+                    outcome, longrepr = SKIPPED, str(e)
+                except (KeyboardInterrupt, SystemExit):
+                    raise
+                except BaseException as e:  # noqa: BLE001
+                    outcome, longrepr = FAILED, _format_exc(e, "call")
+            # teardown
+            errors = self.fixtures.finish("function")
+            if errors and outcome in (PASSED, SKIPPED):
+                outcome = ERROR
+                longrepr = "\n".join(_format_exc(e, "teardown") for e in errors)
+        return self._result(nodeid, item, outcome, start, longrepr=longrepr, output=out.getvalue())
+
+    def _result(self, nodeid, item, outcome, start, longrepr="", output="") -> dict:
+        return {
+            "nodeid": nodeid,
+            "path": item.relpath,
+            "lineno": item.lineno,
+            "outcome": outcome,
+            "duration": time.perf_counter() - start,
+            "longrepr": longrepr,
+            "output": output,
+            "worker": self.worker,
+        }
+
+    def close(self) -> list[str]:
+        """Tear down module and session fixtures. Returns formatted errors."""
+        errors = [_format_exc(e, "teardown") for e in self.fixtures.finish_all()]
+        cleanup_tmp()
+        return errors
+
+
+def _cases(func) -> Iterator[tuple[str, dict[str, Any]]]:
+    layers = getattr(func, "__ok_params__", None)
+    if not layers:
+        yield "", {}
+        return
+    per_layer = []
+    for names, rows, ids in layers:
+        options = []
+        for i, row in enumerate(rows):
+            label = ids[i] if ids and i < len(ids) else "-".join(_id_for(v, i) for v in row)
+            options.append((label, dict(zip(names, row))))
+        per_layer.append(options)
+    for combo in itertools.product(*per_layer):
+        given: dict[str, Any] = {}
+        for _, values in combo:
+            given.update(values)
+        yield "-".join(label for label, _ in combo), given
+
+
+def _id_for(value: Any, index: int) -> str:
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        text = str(value)
+        if len(text) <= 20:
+            return text
+    return f"{type(value).__name__}{index}"
+
+
+class _maybe_capture:
+    def __init__(self, enabled: bool, buffer: io.StringIO):
+        self.stack = [redirect_stdout(buffer), redirect_stderr(buffer)] if enabled else []
+
+    def __enter__(self):
+        for cm in self.stack:
+            cm.__enter__()
+
+    def __exit__(self, *exc):
+        for cm in reversed(self.stack):
+            cm.__exit__(*exc)
+        return False
+
+
+_OK_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _format_exc(exc: BaseException, when: str) -> str:
+    """Format an exception, hiding ok's own frames and showing the failing test's locals."""
+    if isinstance(exc, FixtureError):
+        return f"[{when}] {exc}"
+    tb = exc.__traceback__
+    frames = []
+    while tb is not None:
+        if not tb.tb_frame.f_code.co_filename.startswith(_OK_DIR):
+            frames.append(tb)
+        tb = tb.tb_next
+    lines = [f"[{when}]"]
+    if frames:
+        summary = traceback.StackSummary.extract((tb.tb_frame, tb.tb_lineno) for tb in frames)
+        lines += [s.rstrip("\n") for s in summary.format()]
+    lines += [s.rstrip("\n") for s in traceback.format_exception_only(type(exc), exc)]
+    if frames and isinstance(exc, AssertionError):
+        local_vars = frames[-1].tb_frame.f_locals
+        shown = {k: v for k, v in local_vars.items() if not k.startswith("@")}
+        if shown:
+            lines.append("locals:")
+            for k, v in shown.items():
+                text = _safe_repr(v)
+                lines.append(f"    {k} = {text}")
+    return "\n".join(lines)
+
+
+def _safe_repr(value: Any, limit: int = 200) -> str:
+    try:
+        text = repr(value)
+    except Exception as e:  # noqa: BLE001
+        text = f"<repr failed: {e!r}>"
+    return text if len(text) <= limit else text[: limit - 3] + "..."

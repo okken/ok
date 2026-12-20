@@ -1,37 +1,135 @@
 # ok
 
-This is `ok`. Or at least, it will be.   
-`ok`, right now, is a fork of `pytest`. 
+`ok` is a small, fast test runner for Python. It is an early prototype.
 
-It might grow, or shrink, to be something else.
+It is not pytest, and does not try to be compatible with it, but if you know
+pytest most of it will look familiar: plain `assert`, fixtures, `conftest.py`,
+`parametrize`, `-k`, `-x`, `-v`, `-s`.
 
-## This is an "alpha" project, at best.
+What's different:
 
-- Use at your own risk.
-- Features are being removed, so no gaurantees.
-- You should probably use `pytest`, until the dust settles.
+* **No collection phase.** Discovery walks the tree lazily and feeds a queue.
+  The first test starts as soon as the first test file is parsed, while the
+  rest of the tree is still being walked.
+* **Parallel by default.** Worker processes are built in (`-n auto` is the
+  default; `-n 0` runs in one process).
+* **Small.** The whole runner is a few hundred lines with no dependencies.
 
-## Installation
-
-You probably don't want to install `ok`. 
-You probably want to install `pytest`.
-
-But, if you insist, you can.
-
-```
-$ pip install ok
-```
-
-Or, more likely
+## Install (from a checkout)
 
 ```
-$ uv pip install ok
+$ uv pip install -e .
+$ ok --help
 ```
 
+## Writing tests
 
-## Removed so far
+```python
+import ok
 
-- unittest support (with version 0.832.2)
-- doctest support (with version 0.832.3)
-- pastebin support (with version 0.832.3)
-- pdb support (with version 0.832.4)
+
+@ok.fixture
+def numbers():
+    return [1, 2, 3]
+
+
+def test_sum(numbers):
+    assert sum(numbers) == 6
+
+
+@ok.parametrize("n", [1, 2, 3])
+def test_positive(n):
+    assert n > 0
+
+
+def test_later():
+    ok.skip("not ready")
+```
+
+* Test files are `test_*.py` or `*_test.py`. Tests are top-level `test*`
+  functions (plain or `async def`). Test classes aren't supported yet.
+* Fixtures come from the test module and any `conftest.py` files between the
+  current directory and the test file (closer ones win). A fixture can
+  `return` a value or `yield` one and clean up after the yield.
+* Scopes: `function` (default), `module`, `session`. In this prototype,
+  `module` and `session` are per worker process.
+* Fixtures can use parametrized values by name (see `examples/demo/sub`).
+* Built-in fixture: `tmp_path`.
+* Failing asserts show the test's local variables (no assertion rewriting).
+
+## Running
+
+```
+$ ok                    # everything under ., CPU-count workers
+$ ok tests -n 0         # in this process, in file order
+$ ok -k login -x -v     # filter by id, stop at first failure, one line per test
+```
+
+Exit codes: 0 all passed, 1 failures or errors, 2 interrupted, 4 usage error,
+5 no tests found.
+
+## How it works
+
+```
+main process                               worker processes (N)
+feeder thread: walk + ast-parse files --> task queue --> import, fixtures, run
+main thread:   print results         <-- one pipe per worker <--
+```
+
+* `discover.py` walks directories with `os.scandir` and parses each test file
+  with `ast` to find test functions *without importing it*. Each test is
+  queued as soon as it is found.
+* `execute.py` imports modules on demand inside each worker (cached), sets up
+  fixtures, runs the test, and expands `parametrize` there, at run time.
+* `runner.py` starts workers before discovery (fork on Linux: ~10ms to first
+  result), streams results back, and pins a crash (segfault, `os._exit`) on
+  the test that caused it, then starts a replacement worker.
+
+## Where Rust would help
+
+Measured on 3,001 trivial tests in 300 files, most of ok's own time is
+Python startup and importing test modules, which Rust can't remove. The parts
+that would benefit, in order:
+
+1. **Discovery** (`discover.py`): parallel directory walking (the `ignore`
+   crate, which also understands `.gitignore`) and parsing test files with
+   `ruff_python_parser` instead of `ast`. This matters for big trees and is
+   self-contained: one function in, a stream of items out.
+2. **Result handling and reporting**: pickling results and printing is cheap
+   now, but becomes noticeable at tens of thousands of tests per second.
+3. **Scheduling**: a Rust core could own the queue, worker pool and crash
+   handling, leaving Python to import modules and call tests.
+
+Running tests, fixtures and imports stay in Python.
+
+## Rough numbers
+
+3,001 tests in 300 files on a 4-core container, Python 3.13, pytest 9.2
+with `--import-mode=importlib` (needed for duplicate file names):
+
+| | wall, trivial tests | first test starts | wall, 2ms tests |
+|---|---|---|---|
+| `ok -n 0` | 0.40s | 50ms | 6.7s |
+| `ok -n 4` | 0.30s | 59ms | 1.8s |
+| `pytest` | 2.1s | 1,100ms | 8.1s |
+| `pytest -n 4` (xdist) | 1.9s | 740ms | 3.2s |
+
+pytest does a lot more (assertion rewriting, plugins, hooks), so this is not a
+fair fight, but it shows the effect of not collecting first.
+
+## Not done yet
+
+* Run-time parametrization driven by fixtures (a fixture deciding how many
+  cases a test has).
+* Test classes, marks, `raises`, assertion rewriting.
+* Scheduling that keeps a module's tests on one worker (so module fixtures run
+  once), and starting tests in the main process while workers spin up.
+* An extension mechanism, with hooks in a few chosen places only.
+
+## Development
+
+ok tests itself:
+
+```
+$ ok tests
+```
