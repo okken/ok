@@ -24,7 +24,8 @@ def fixture(func: Callable | None = None, *, scope: str = "function", name: str 
     A fixture may ``return`` a value, or ``yield`` one and run teardown code
     after the yield. Scopes: ``function`` (default), ``module``, ``session``.
 
-    Note: in this prototype ``module`` and ``session`` scope are *per worker*.
+    A file using a ``module`` fixture runs on one worker, so the fixture runs
+    once per module. ``session`` scope is per worker.
     """
     if scope not in SCOPES:
         raise ValueError(f"unknown fixture scope {scope!r}; use one of {SCOPES}")
