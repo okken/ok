@@ -13,7 +13,8 @@ What's different:
   rest of the tree is still being walked.
 * **Parallel by default.** Worker processes are built in (`-n auto` is the
   default; `-n 0` runs in one process).
-* **Small.** The whole runner is a few hundred lines with no dependencies.
+* **Small.** The core runner is about 1,900 lines of Python with no
+  dependencies. `--pytest-compat` and assert rewriting add about 2,400 more.
 
 See [ok compared to pytest](docs/ok-vs-pytest.md) for a feature-by-feature
 table and timings.
@@ -262,23 +263,27 @@ that would benefit, in order:
 2. **Result handling and reporting**: pickling results and printing is cheap
    now, but becomes noticeable at tens of thousands of tests per second.
 3. **Scheduling**: a Rust core could own the queue, worker pool and crash
-   handling, leaving Python to import modules and call tests.
+   handling, leaving Python to import modules ## Rough numbers
 
-Running tests, fixtures and imports stay in Python.
-
-## Rough numbers
-
-3,001 tests in 300 files on a 4-core container, Python 3.13, pytest 9.2
-with `--import-mode=importlib` (needed for duplicate file names):
+3,000 tests in 300 files (30 directories with the same ten file names), on a
+4-core Linux container, Python 3.13, pytest 9.2 with `--import-mode=importlib`
+(needed for duplicate file names) and pytest-xdist, December 23 2026. Median
+of 3 runs; "first test starts" is from launch until the first test's body runs.
 
 | | wall, trivial tests | first test starts | wall, 2ms tests |
 |---|---|---|---|
-| `ok -n 0` | 0.40s | 50ms | 6.7s |
-| `ok -n 4` | 0.30s | 59ms | 1.8s |
-| `pytest` | 2.1s | 1,100ms | 8.1s |
-| `pytest -n 4` (xdist) | 1.9s | 740ms | 3.2s |
+| `ok -n 0` | 0.14s | 39ms | 6.6s |
+| `ok -n 4` | 0.22s | 47ms | 1.7s |
+| `pytest` | 1.24s | 440ms | 8.0s |
+| `pytest -n 4` (xdist) | 1.55s | 680ms | 2.8s |
 
-pytest does a lot more (assertion rewriting, plugins, hooks), so this is not a
+With trivial tests, starting workers costs more than it saves, for both
+tools. pytest does a lot more (plugins, hooks, assertion rewriting by
+default), so this is not a fair fight, but it shows the effect of not
+collecting first. See [ok compared to pytest](docs/ok-vs-pytest.md) for
+timings on real projects' suites.
+
+s not a
 fair fight, but it shows the effect of not collecting first.
 
 ## Not done yet
