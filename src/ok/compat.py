@@ -1169,9 +1169,15 @@ class _FileContext:
 class CompatExecutor(Executor):
     """Runs pytest-style tests. Used in the main process (-n 0) or in each worker."""
 
-    def __init__(self, root: str, capture: bool = True, worker: str = "main"):
-        super().__init__(root, capture, worker)
+    def __init__(self, root: str, capture: bool = True, worker: str = "main", rewrite: bool = True):
+        super().__init__(root, capture, worker, rewrite=False)
         self.ini_root, inipath, ini = find_ini(root)
+        self.rewrite = rewrite
+        if rewrite:
+            from ok import rewrite as _rewrite
+
+            patterns = _ini_list(ini.get("python_files")) or INI_DEFAULTS["python_files"]
+            _rewrite.install(root, patterns)
         self.config = Config(self.ini_root, inipath, ini)
         self.manager = CompatFixtureManager()
         self._conftest_fixtures: dict[str, list[Fix]] = {}

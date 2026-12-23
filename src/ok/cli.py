@@ -30,6 +30,14 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         action="store_true",
         help="run an existing pytest suite: pytest fixtures, marks and classes (needs pytest installed)",
     )
+    p.add_argument(
+        "--assert",
+        dest="assert_mode",
+        choices=("rewrite", "plain"),
+        default=None,
+        help="rewrite: explain failed asserts in test files and conftest.py; plain: leave asserts alone "
+        "(default: plain, or rewrite with --pytest-compat)",
+    )
     p.add_argument("--version", action="version", version=f"ok {__version__}")
     return p.parse_args(argv)
 
@@ -60,6 +68,7 @@ def main(argv: list[str] | None = None) -> int:
         exitfirst=args.exitfirst,
         capture=args.capture,
         compat=args.compat,
+        rewrite=args.assert_mode == "rewrite" if args.assert_mode else args.compat,
     )
     return run(opts, Reporter(verbose=args.verbose)).exit_code
 
