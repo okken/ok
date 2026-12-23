@@ -21,6 +21,7 @@ class FixtureDef:
         self.name = spec.name
         self.scope = spec.scope
         self.origin = origin
+        self.resources = spec.resources
         self.argnames = [
             p.name
             for p in inspect.signature(func).parameters.values()

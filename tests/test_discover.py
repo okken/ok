@@ -102,7 +102,7 @@ def test_batches_keep_a_file_together_only_when_it_may_use_a_module_fixture(tmp_
             def test_x2(big): pass
         """,
     })
-    batches = [[i.name for i in w] if isinstance(w, list) else w.name for w in iter_batches([str(tmp_path)], root=str(tmp_path))]
+    batches = [[i.name for i in w] if isinstance(w, list) else w.name for w, _ in iter_batches([str(tmp_path)], root=str(tmp_path))]
     assert batches == [
         ["test_c1", "test_c2"],
         ["test_m1", "test_m2"],
@@ -111,4 +111,87 @@ def test_batches_keep_a_file_together_only_when_it_may_use_a_module_fixture(tmp_
         "test_x1",
         "test_x2",
         ["test_s1", "test_s2"],
+    ]
+
+
+def _routed(tmp_path):
+    out = {}
+    for work, uses_resource in iter_batches([str(tmp_path)], root=str(tmp_path)):
+        for item in work if isinstance(work, list) else [work]:
+            out[item.name] = uses_resource
+    return out
+
+
+def test_tests_that_reach_a_resource_fixture_are_flagged_without_importing(tmp_path):
+    write(tmp_path, {
+        "conftest.py": """
+            raise RuntimeError("discovery must not import this")
+            import ok
+
+            @ok.fixture(scope="session", resource="db")
+            def db_conn():
+                return 1
+
+            @ok.fixture
+            def user(db_conn):
+                return 2
+
+            @ok.fixture(name="api", resource=("api", "net"))
+            def _api_client():
+                return 3
+        """,
+        "test_a.py": """
+            import ok
+            from ok import resource
+            NAME = "instrument"
+
+            @ok.fixture
+            def scope_free(): return 1
+
+            def test_direct(db_conn): pass
+            def test_through_another_fixture(user): pass
+            def test_renamed(api): pass
+            def test_plain(scope_free, tmp_path): pass
+            def test_default_is_not_a_fixture(db_conn=None): pass
+
+            @ok.resource("filesystem")
+            def test_marked(): pass
+
+            @resource(NAME)
+            def test_marked_computed(): pass
+        """,
+        "local/conftest.py": """
+            import ok
+
+            @ok.fixture
+            def user():  # overrides the root one, without the database
+                return 0
+        """,
+        "local/test_b.py": "def test_local_user(user): pass\ndef test_local_db(db_conn): pass\n",
+    })
+    assert _routed(tmp_path) == {
+        "test_direct": True,
+        "test_through_another_fixture": True,
+        "test_renamed": True,
+        "test_plain": False,
+        "test_default_is_not_a_fixture": False,
+        "test_marked": True,
+        "test_marked_computed": True,
+        "test_local_user": False,
+        "test_local_db": True,
+    }
+
+
+def test_a_kept_together_file_goes_to_the_resource_worker_whole(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.fixture(scope="module", resource="db")
+        def db(): return 1
+
+        def test_one(db): pass
+        def test_two(): pass
+    """})
+    assert list((([i.name for i in w], r) for w, r in iter_batches([str(tmp_path)], root=str(tmp_path)))) == [
+        (["test_one", "test_two"], True)
     ]

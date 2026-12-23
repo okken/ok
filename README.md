@@ -56,6 +56,8 @@ def test_later():
   one worker, so the fixture runs once per module. Files without one are
   still split across workers. `session` fixtures run once per worker process.
 * Fixtures can use parametrized values by name (see `examples/demo/sub`).
+* Tests that share something with state can be kept from running at the same
+  time; see [Shared resources](#shared-resources).
 * Built-in fixtures: `tmp_path`, `check`.
 * Failing asserts show the test's local variables (no assertion rewriting).
 
@@ -104,6 +106,57 @@ check failed: AssertionError
 * The first 20 failed checks of a test are shown in full; the rest are counted.
   All of them are on the result, including results from worker processes.
 
+### Shared resources
+
+Some tests use something that only one test can use at a time: a database,
+a lab instrument, an outside API with rate limits, a directory outside
+`tmp_path`. Name it on the fixture that provides it:
+
+```python
+import ok
+
+
+@ok.fixture(scope="session", resource="db")
+def db():
+    conn = connect()
+    yield conn
+    conn.close()
+
+
+@ok.fixture
+def user(db):              # uses the database through db
+    return db.make_user()
+
+
+def test_login(user):      # runs one at a time with every other "db" test
+    ...
+
+
+@ok.resource("filesystem")  # no fixture? mark the test
+def test_writes_config():
+    ...
+```
+
+* Every test that reaches the fixture, directly or through other fixtures,
+  runs on one worker, one at a time. The rest of the suite stays parallel on
+  the other workers.
+* A `session` fixture with a resource is set up once for the whole run, not
+  once per worker, since only that worker uses it.
+* `resource=` takes a name or several (`resource=("db", "cache")`).
+  `@ok.resource(...)` adds names to a single test.
+* All resource tests share that one worker, so tests for different resources
+  (say `"db"` and `"instrument"`) also run one at a time. That keeps a test
+  that uses two resources safe.
+* If that worker crashes, the test it was running is reported and a new
+  worker carries on with the rest of the resource tests. A `session` resource
+  fixture is set up again in the new worker.
+* ok finds resource tests while it reads test files, before importing them.
+  It can't see a fixture that `conftest.py` imports from another module; a
+  test that turns out to use one is reported as an error instead of running
+  alongside other resource tests. Define the fixture with `@ok.fixture` in the
+  test file or a `conftest.py`, or mark the test with `@ok.resource`.
+* With `-n 0` everything runs one at a time anyway.
+
 ## Running
 
 ```
@@ -128,6 +181,8 @@ main thread:   print results         <-- one pipe per worker <--
   queued as soon as it is found.
 * `execute.py` imports modules on demand inside each worker (cached), sets up
   fixtures, runs the test, and expands `parametrize` there, at run time.
+* Tests that use a shared resource go on a second queue, the resource lane.
+  Only worker 0 reads it, and it takes lane work before shared work.
 * `runner.py` starts workers before discovery (fork on Linux: ~10ms to first
   result), streams results back, and pins a crash (segfault, `os._exit`) on
   the test that caused it, then starts a replacement worker.
