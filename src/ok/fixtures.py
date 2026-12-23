@@ -84,8 +84,8 @@ class FixtureManager:
 
     Function scope lives for one test call. Module scope is cached per test
     module and torn down when the worker ends. Session scope is cached for the
-    worker's life. Because tests from one module can land on any worker,
-    "module" and "session" fixtures may run once per worker, not once overall.
+    worker's life, so "session" fixtures run once per worker. Discovery keeps a
+    file that may use a "module" fixture on one worker, so those run once.
     """
 
     def __init__(self) -> None:

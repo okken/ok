@@ -178,3 +178,41 @@ def test_teardown_error_is_reported(tmp_path):
     code, out = run_ok(tmp_path, "-n0")
     assert code == 1
     assert "teardown boom" in out
+
+
+def test_module_fixture_runs_once_per_module_with_workers(tmp_path):
+    fixture = (
+        "import ok, os\n\n"
+        "@ok.fixture(scope='module')\n"
+        "def counted():\n"
+        "    with open(os.path.join(os.path.dirname(__file__), 'count.txt'), 'a') as f:\n"
+        "        f.write(os.path.basename(__file__) + '\\n')\n"
+        "    return 1\n"
+    )
+    body = fixture + "".join(f"\ndef test_{i}(counted): pass\n" for i in range(20))
+    write(tmp_path, {f"test_{m}.py": body for m in "abcd"})
+    code, out = run_ok(tmp_path, "-n4")
+    assert code == 0, out
+    assert sorted((tmp_path / "count.txt").read_text().split()) == ["test_a.py", "test_b.py", "test_c.py", "test_d.py"]
+
+
+def test_crash_inside_a_kept_together_file_runs_the_rest_of_it(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok, os
+
+        @ok.fixture(scope="module")
+        def thing():
+            return 1
+
+        def test_before(thing): pass
+
+        def test_crash(thing):
+            os._exit(3)
+
+        def test_after_1(thing): pass
+        def test_after_2(thing): pass
+    """})
+    code, out = run_ok(tmp_path, "-n1")
+    assert code == 1
+    assert "died (exit code 3)" in out
+    assert "3 passed" in out
