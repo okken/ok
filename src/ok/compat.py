@@ -177,13 +177,41 @@ class _PluginManager:
     def register(self, *args, **kwargs):
         return None
 
+    def unregister(self, *args, **kwargs):
+        return None
+
+    def get_plugins(self):
+        return set()
+
     def list_name_plugin(self):
         return []
 
 
-class _NullHook:
+class _Hooks:
+    """``config.hook``: calls the few conftest hooks ok supports; first non-None result wins."""
+
+    def __init__(self) -> None:
+        self.impls: dict[str, list] = {}
+
+    def register(self, module: ModuleType) -> None:
+        for name in ("pytest_make_parametrize_id",):
+            func = getattr(module, name, None)
+            if callable(func):
+                self.impls.setdefault(name, []).insert(0, func)
+
     def __getattr__(self, name):
-        return lambda *args, **kwargs: None
+        if name.startswith("__"):
+            raise AttributeError(name)
+
+        def call(**kwargs):
+            for func in self.impls.get(name, ()):
+                params = inspect.signature(func).parameters
+                result = func(**{k: v for k, v in kwargs.items() if k in params})
+                if result is not None:
+                    return result
+            return None
+
+        return call
 
 
 class Config:
@@ -210,7 +238,8 @@ class Config:
         self.known_args_namespace = self.option
         self.stash = _Stash()
         self.pluginmanager = _PluginManager()
-        self.hook = _NullHook()
+        self.hook = _Hooks()
+        self.load_plugins = lambda: None  # set by CompatExecutor: loads pytest11 plugins on demand
         self.invocation_params = SimpleNamespace(args=(), plugins=None, dir=Path(os.getcwd()))
         self.args: list[str] = []
         self._ok_parser = _Parser(self)
@@ -224,6 +253,8 @@ class Config:
             return value
         if default is not _NOTSET:
             return default
+        if self.load_plugins():  # maybe an installed plugin adds this option
+            return self.getoption(name, default, skip)
         if skip:
             _pytest_outcomes().skip(f"no {name!r} option found")
         raise ValueError(f"no option named {name!r}")
@@ -325,6 +356,14 @@ def _outcome_kind(exc: BaseException) -> str | None:
     return None
 
 
+def _attr(obj: Any, name: str, default: Any = None) -> Any:
+    """getattr that survives objects whose attributes raise (proxies like flask.request)."""
+    try:
+        return getattr(obj, name, default)
+    except Exception:  # noqa: BLE001
+        return default
+
+
 # --- marks -------------------------------------------------------------------
 
 
@@ -335,14 +374,14 @@ def _norm_marks(raw: Any) -> list:
         raw = [raw]
     out = []
     for m in raw:
-        m = getattr(m, "mark", m)  # MarkDecorator -> Mark
-        if hasattr(m, "name") and hasattr(m, "args") and hasattr(m, "kwargs"):
+        m = _attr(m, "mark", m)  # MarkDecorator -> Mark
+        if _attr(m, "name") is not None and _attr(m, "args") is not None and _attr(m, "kwargs") is not None:
             out.append(m)
     return out
 
 
 def _func_marks(func) -> list:
-    return _norm_marks(getattr(func, "pytestmark", None))
+    return _norm_marks(_attr(func, "pytestmark"))
 
 
 def _class_marks(cls) -> list:
@@ -404,17 +443,19 @@ def fixtures_in(namespace: dict[str, Any], origin: str, in_class: bool = False) 
     """Fixtures defined in a module (or class) namespace."""
     found = []
     for attr, obj in list(namespace.items()):
-        marker = getattr(obj, "_fixture_function_marker", None)  # pytest >= 8.4
-        if marker is not None and hasattr(obj, "_get_wrapped_function"):
+        if isinstance(obj, (int, str, float, bytes, tuple, list, dict, set, ModuleType)) or obj is None:
+            continue
+        marker = _attr(obj, "_fixture_function_marker")  # pytest >= 8.4
+        if marker is not None and _attr(obj, "_get_wrapped_function") is not None:
             func = obj._get_wrapped_function()
-            name = marker.name or getattr(obj, "name", None) or attr
+            name = marker.name or _attr(obj, "name") or attr
         else:
-            marker = getattr(obj, "_pytestfixturefunction", None)  # older pytest
+            marker = _attr(obj, "_pytestfixturefunction")  # older pytest
             if marker is not None:
                 func = obj
                 name = marker.name or getattr(obj, "__name__", attr)
             else:
-                spec = getattr(obj, "__ok_fixture__", None)  # ok's own @ok.fixture
+                spec = _attr(obj, "__ok_fixture__")  # ok's own @ok.fixture
                 if spec is None or not callable(obj):
                     continue
                 found.append(Fix(spec.name, obj, spec.scope, origin=origin, in_class=in_class))
@@ -471,34 +512,38 @@ class FixtureLookup:
     def closure(self, initial: list[str], ignore: set[str]) -> list[str]:
         """Names of every fixture a test needs, in setup order (like pytest's names_closure).
 
-        ``ignore`` holds names parametrized directly on the test: they are values, not fixtures.
+        Depth first, following override chains, then sorted by scope (higher first),
+        as pytest 9 does. ``ignore`` holds names parametrized directly on the test.
         """
         out: list[str] = []
-        seen_defs: set[int] = set()
-        todo = list(initial)
-        while todo:
-            name = todo.pop(0)
-            if name not in out:
+        current: dict[str, int] = {}
+
+        def visit(name: str) -> None:
+            index = current.get(name)
+            if index == -1:
+                return
+            if index is None:
                 out.append(name)
-            if name in ignore:
-                continue
-            chain = self.defs.get(name, [])
-            # A fixture that requests its own name pulls in the one it overrides.
-            for f in reversed(chain):
-                if id(f) in seen_defs:
-                    break
-                seen_defs.add(id(f))
-                for arg in f.argnames:
-                    if arg not in out and arg not in todo:
-                        todo.append(arg)
-                if name not in f.argnames:
-                    break
+                current[name] = -1
+            chain = None if name in ignore else self.defs.get(name)
+            if not chain:
+                return
+            index = current.get(name, -1)
+            if -index > len(chain):
+                return
+            current[name] = index - 1
+            for dep in chain[index].argnames:
+                visit(dep)
+            current[name] = index
+
+        for name in initial:
+            visit(name)
 
         def scope_of(name):
             chain = self.defs.get(name)
             return SCOPES.index(chain[-1].scope) if chain and name not in ignore else 0
 
-        out.sort(key=scope_of, reverse=True)  # stable: higher scopes first, like pytest
+        out.sort(key=scope_of, reverse=True)  # stable: higher scopes first
         return out
 
 
@@ -1017,6 +1062,8 @@ class _CaseRun:
         if not overriding and name in self.values:
             return self.values[name]
         fdef = self.lookup.get(name, below=requester if overriding else None)
+        if fdef is None and not overriding:
+            fdef = self.ex.plugin_fixture(name)
         if fdef is None:
             if name in self.case.params:  # parametrize(indirect=True) without a fixture
                 return self.case.params[name][0]
@@ -1130,13 +1177,57 @@ class CompatExecutor(Executor):
         self._conftest_fixtures: dict[str, list[Fix]] = {}
         self._contexts: dict[str, _FileContext] = {}
         self._builtins = _builtin_fixtures()
+        self.config.load_plugins = self._load_plugins
         self._strict_xfail = self.config.strict_xfail()
-        self._current_module: str | None = None
-        self._current_class: tuple | None = None
+        self._current_path: str | None = None
+        self._late_errors: list[str] = []
         for p in _ini_list(ini.get("pythonpath")):
             full = os.path.join(self.ini_root, p)
             if full not in sys.path:
                 sys.path.insert(0, full)
+
+    # --- fixtures from installed pytest plugins, loaded only when a test asks for one ---
+
+    _plugins: dict[str, Fix] | None = None
+    _SKIP_PLUGINS = {"anyio", "pytest_mock", "benchmark"}  # ok has its own versions
+
+    def plugin_fixture(self, name: str) -> Fix | None:
+        self._load_plugins()
+        return self._plugins.get(name)
+
+    def _load_plugins(self) -> bool:
+        """Import installed pytest plugins once: their fixtures, options and setup hooks.
+
+        Returns True the first time (when something new may be available).
+        """
+        if self._plugins is not None:
+            return False
+        self._plugins = {}
+        from importlib.metadata import entry_points
+
+        session = SimpleNamespace(config=self.config, items=[])
+        for ep in entry_points(group="pytest11"):
+            if ep.name in self._SKIP_PLUGINS:
+                continue
+            try:
+                with self._warnings():
+                    mod = ep.load()
+            except Exception:  # noqa: BLE001 - a broken plugin just has no fixtures here
+                continue
+            if not isinstance(mod, ModuleType):
+                continue
+            self.config.run_conftest_addoption(mod)
+            for hook, arg in (("pytest_configure", self.config), ("pytest_sessionstart", session)):
+                func = getattr(mod, hook, None)
+                if callable(func):
+                    try:
+                        with self._warnings():
+                            func(arg)
+                    except Exception:  # noqa: BLE001 - plugins expect a real pytest; best effort
+                        pass
+            for f in fixtures_in(vars(mod), getattr(mod, "__file__", ep.name)):
+                self._plugins.setdefault(f.name, f)
+        return True
 
     # --- warnings, like pytest's catch_warnings_for_item ---
 
@@ -1162,6 +1253,7 @@ class CompatExecutor(Executor):
             with self._warnings():
                 mod = import_path(path)
             self.config.run_conftest_addoption(mod)
+            self.config.hook.register(mod)
             fixes = fixtures_in(vars(mod), path)
             fixes = self._plugin_fixtures(mod) + fixes
             self._conftest_fixtures[path] = fixes
@@ -1196,7 +1288,7 @@ class CompatExecutor(Executor):
                 module = import_path(path)
             lookup.add(self._plugin_fixtures(module))
             lookup.add(fixtures_in(vars(module), path))
-            ctx = _FileContext(path, module, lookup, _norm_marks(getattr(module, "pytestmark", None)))
+            ctx = _FileContext(path, module, lookup, _norm_marks(_attr(module, "pytestmark")))
         except BaseException as e:  # noqa: BLE001 - reported for each test of the file
             if isinstance(e, (KeyboardInterrupt, SystemExit)):
                 raise
@@ -1206,7 +1298,22 @@ class CompatExecutor(Executor):
 
     # --- running ---
 
+    def _switch_module(self, path: str) -> None:
+        """Tear down module (and package) fixtures when the next test is in another file, like pytest."""
+        prev = self._current_path
+        if prev == path:
+            return
+        self._current_path = path
+        if prev is None:
+            return
+        errors = self.manager.finish("class") + self.manager.finish("module")
+        if os.path.dirname(prev) != os.path.dirname(path):
+            errors += self.manager.finish("package")
+        rel = os.path.relpath(prev, self.root)
+        self._late_errors += [f"{rel}: " + _format_exc(e, "teardown") for e in errors]
+
     def run(self, item: Item) -> Iterator[dict]:
+        self._switch_module(item.path)
         ctx = self._context(item.path)
         if ctx.error is not None:
             kind = _outcome_kind(ctx.error)
@@ -1320,9 +1427,10 @@ class CompatExecutor(Executor):
         def add(argnames, parametersets, ids, idfn, indirect: set[str]):
             from _pytest.mark.structures import HIDDEN_PARAM
 
-            idlist = IdMaker(
-                argnames=argnames, parametersets=parametersets, idfn=idfn, ids=ids, config=self.config, nodeid=nodeid
-            ).make_unique_parameterset_ids()
+            kw = dict(argnames=argnames, parametersets=parametersets, idfn=idfn, ids=ids, config=self.config, nodeid=nodeid)
+            if "func_name" in getattr(IdMaker, "__slots__", ()):  # pytest < 9
+                kw["func_name"] = getattr(func, "__name__", None)
+            idlist = IdMaker(**kw).make_unique_parameterset_ids()
             new = []
             for c in cases:
                 for i, (pid, ps) in enumerate(zip(idlist, parametersets)):
@@ -1343,7 +1451,7 @@ class CompatExecutor(Executor):
             for f in reversed(chain):
                 if f.params is not None:
                     sets = [ParameterSet.extract_from(p, force_tuple=True) for p in f.params]
-                    ids = f.ids if not callable(f.ids) else None
+                    ids = list(f.ids) if f.ids is not None and not callable(f.ids) else None
                     idfn = f.ids if callable(f.ids) else None
                     cases = add([name], sets, ids, idfn, {name})
                     parametrized.add(name)
@@ -1361,7 +1469,7 @@ class CompatExecutor(Executor):
             names, sets = ParameterSet._for_parametrize(args[0], args[1], func, self.config, nodeid)
             ids = kw.get("ids")
             idfn = ids if callable(ids) else None
-            ids = None if callable(ids) else ids
+            ids = None if callable(ids) or ids is None else list(ids)
             indirect = kw.get("indirect", False)
             ind = set(names) if indirect is True else set(indirect or ())
             cases = add(list(names), sets, ids, idfn, ind)
@@ -1498,8 +1606,7 @@ class CompatExecutor(Executor):
         return outcome, longrepr
 
     def close(self) -> list[str]:
-        errors = [_format_exc(e, "teardown") for e in self.manager.finish_all()]
-        return errors
+        return self._late_errors + [_format_exc(e, "teardown") for e in self.manager.finish_all()]
 
 
 # --- discovery ----------------------------------------------------------------------
@@ -1547,6 +1654,11 @@ def _scan(path: str, func_prefixes, class_prefixes) -> tuple[list[tuple[str, int
                 visit(node.orelse)
                 for h in node.handlers:
                     visit(h.body)
+            elif isinstance(node, ast.ImportFrom):
+                for alias in node.names:  # pytest also runs tests imported into a module
+                    local = alias.asname or alias.name
+                    if local.startswith(func_prefixes) or local.startswith(class_prefixes):
+                        found.append((local, node.lineno, local.startswith(class_prefixes)))
             elif isinstance(node, (ast.Assign, ast.AnnAssign)):
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 for t in targets:
@@ -1587,7 +1699,12 @@ def _high_scope_fixture(decorator) -> bool:
     return False
 
 
-def _walk(directory: str, file_patterns, norecurse) -> Iterator[str]:
+def _walk(directory: str, file_patterns, norecurse, seen: set | None = None) -> Iterator[str]:
+    seen = set() if seen is None else seen
+    real = os.path.realpath(directory)
+    if real in seen:
+        return
+    seen.add(real)
     try:
         with os.scandir(directory) as it:
             entries = sorted(it, key=lambda e: e.name)
@@ -1595,7 +1712,7 @@ def _walk(directory: str, file_patterns, norecurse) -> Iterator[str]:
         return
     dirs = []
     for e in entries:
-        if e.is_dir(follow_symlinks=False):
+        if e.is_dir():  # follows symlinks, like pytest
             if e.name.startswith(".") or e.name in SKIP_DIRS or e.name.endswith(".egg-info") or e.name.endswith(".egg"):
                 continue
             if any(fnmatch.fnmatch(e.name, p) for p in norecurse):
@@ -1604,7 +1721,7 @@ def _walk(directory: str, file_patterns, norecurse) -> Iterator[str]:
         elif e.is_file() and any(fnmatch.fnmatch(e.name, p) for p in file_patterns):
             yield e.path
     for d in dirs:
-        yield from _walk(d, file_patterns, norecurse)
+        yield from _walk(d, file_patterns, norecurse, seen)
 
 
 def iter_compat_batches(paths: list[str], keyword: str | None = None, root: str | None = None) -> Iterator[Item | list[Item]]:
