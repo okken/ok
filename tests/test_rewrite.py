@@ -169,3 +169,19 @@ def test_pytest_compat_rewrites_package_tests(tmp_path):
     assert code == 1
     assert "assert 1 == 2" in out
     assert os.path.exists(tmp_path / "tests" / "__pycache__" / f"test_a.{rewrite.CACHE_TAG}.pyc")
+
+
+def test_shadowed_builtins_and_module_level_asserts():
+    source = (
+        "locals = globals = None\n"
+        "LIMIT = 3\n"
+        "assert LIMIT == 3\n"
+        "class C:\n    size = 2\n    assert size == 2\n"
+        "def test_it():\n    n = 5\n    assert n < LIMIT\n"
+    )
+    assert _message(source) == "assert 5 < 3"
+
+
+def test_or_explains_only_operands_that_ran():
+    source = "def test_it():\n    a, b = 0, []\n    assert a or b or len(b)\n"
+    assert _message(source) == "assert (0 or [] or 0)\n +  where 0 = len([])"
