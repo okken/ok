@@ -43,7 +43,7 @@ class Options:
         capture: bool = True,
         root: str | None = None,
         compat: bool = False,
-        rewrite: bool = True,
+        rewrite: bool = False,
     ):
         self.paths = paths
         self.workers = workers
@@ -52,10 +52,10 @@ class Options:
         self.capture = capture
         self.root = root or os.getcwd()
         self.compat = compat  # --pytest-compat: run pytest-style suites (see compat.py)
-        self.rewrite = rewrite  # rewrite asserts in test files and conftest.py (see rewrite.py)
+        self.rewrite = rewrite  # --assert=rewrite: explain failed asserts (see rewrite.py); on with --pytest-compat
 
 
-def _executor(root: str, capture: bool, compat: bool, worker: str = "main", rewrite: bool = True) -> Executor:
+def _executor(root: str, capture: bool, compat: bool, worker: str = "main", rewrite: bool = False) -> Executor:
     if compat:
         from ok.compat import CompatExecutor
 
@@ -193,7 +193,7 @@ class _LaneSource:
 
 
 def _worker_main(
-    wid: int, root: str, capture: bool, compat: bool, tasks, conn, stop, first=None, lane=None, rewrite: bool = True
+    wid: int, root: str, capture: bool, compat: bool, tasks, conn, stop, first=None, lane=None, rewrite: bool = False
 ) -> None:
     # conn.send is synchronous, so "start" is delivered before the test runs.
     # That is how a crash gets pinned on the test that caused it.

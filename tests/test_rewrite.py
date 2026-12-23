@@ -109,7 +109,7 @@ def test_failures_are_explained_in_runs(tmp_path, mode):
                 plain()
         """,
     })
-    code, out = run_ok(tmp_path, mode)
+    code, out = run_ok(tmp_path, mode, "--assert=rewrite")
     assert code == 1
     assert "AssertionError: assert 4 == 5" in out
     assert "+  where 4 = double(2)" in out
@@ -118,26 +118,28 @@ def test_failures_are_explained_in_runs(tmp_path, mode):
     assert "@ok_" not in out  # hidden locals don't show up in "locals:"
 
 
-def test_assert_plain_turns_it_off(tmp_path):
+def test_off_by_default_and_plain_turns_it_off(tmp_path):
     write(tmp_path, {"test_a.py": "def test_a():\n    x = 3\n    assert x == 4\n"})
-    code, out = run_ok(tmp_path, "-n0", "--assert=plain")
-    assert code == 1
-    assert "assert 3 == 4" not in out
-    assert "x = 3" in out
+    for args in ((), ("--assert=plain",)):
+        code, out = run_ok(tmp_path, "-n0", *args)
+        assert code == 1
+        assert "assert 3 == 4" not in out
+        assert "x = 3" in out
+    assert not (tmp_path / "__pycache__" / f"test_a.{rewrite.CACHE_TAG}.pyc").exists()
 
 
 def test_rewritten_code_is_cached_and_refreshed(tmp_path):
     write(tmp_path, {"test_a.py": "def test_a():\n    x = 3\n    assert x == 4\n"})
-    run_ok(tmp_path, "-n0")
+    run_ok(tmp_path, "-n0", "--assert=rewrite")
     cache = tmp_path / "__pycache__" / f"test_a.{rewrite.CACHE_TAG}.pyc"
     assert cache.exists()
     first = cache.stat().st_mtime_ns
-    code, out = run_ok(tmp_path, "-n0")
+    code, out = run_ok(tmp_path, "-n0", "--assert=rewrite")
     assert "assert 3 == 4" in out
     assert cache.stat().st_mtime_ns == first  # read, not written again
     # an edit (new size) is picked up
     write(tmp_path, {"test_a.py": "def test_a():\n    x = 3\n    assert x == 40\n"})
-    code, out = run_ok(tmp_path, "-n0")
+    code, out = run_ok(tmp_path, "-n0", "--assert=rewrite")
     assert "assert 3 == 40" in out
 
 
@@ -150,13 +152,13 @@ def test_check_blocks_show_the_explanation(tmp_path):
             with check:
                 assert len(items) == 3
     """})
-    code, out = run_ok(tmp_path, "-n0")
+    code, out = run_ok(tmp_path, "-n0", "--assert=rewrite")
     assert code == 1
     assert "assert 2 == 3" in out
     assert "where 2 = len([1, 2])" in out
 
 
-def test_pytest_compat_rewrites_package_tests(tmp_path):
+def test_pytest_compat_rewrites_by_default(tmp_path):
     try:
         import pytest  # noqa: F401
     except ImportError:
@@ -169,6 +171,10 @@ def test_pytest_compat_rewrites_package_tests(tmp_path):
     assert code == 1
     assert "assert 1 == 2" in out
     assert os.path.exists(tmp_path / "tests" / "__pycache__" / f"test_a.{rewrite.CACHE_TAG}.pyc")
+    # --assert=plain turns it off in compat mode too
+    code, out = run_ok(tmp_path, "--pytest-compat", "-n0", "--assert=plain", "tests")
+    assert code == 1
+    assert "assert 1 == 2" not in out
 
 
 def test_shadowed_builtins_and_module_level_asserts():

@@ -59,12 +59,14 @@ def test_later():
 * Tests that share something with state can be kept from running at the same
   time; see [Shared resources](#shared-resources).
 * Built-in fixtures: `tmp_path`, `check`.
-* Failing asserts explain themselves, see [Failing asserts](#failing-asserts).
+* Failing asserts show the test's local variables, or explain themselves with
+  `--assert=rewrite`; see [Failing asserts](#failing-asserts).
 
 ### Failing asserts
 
-ok rewrites the `assert` statements in test files and `conftest.py` as it
-imports them, so a failure shows the values involved, in pytest's format:
+With `ok --assert=rewrite`, ok rewrites the `assert` statements in test
+files and `conftest.py` as it imports them, so a failure shows the values
+involved, in pytest's format:
 
 ```
 _____ FAILED test_math.py::test_double
@@ -80,9 +82,13 @@ again to explain a failure. The rewritten code is cached in `__pycache__`
 (as `test_math.cpython-313-ok-rw1.pyc`), so it costs something only the
 first time a file is run after an edit: about 0.13 ms per assert, roughly
 2.4 times less than pytest's own rewriting. With the cache in place, runs
-take as long as with `--assert=plain`. `ok --assert=plain` turns it off, as
-does `OK_DONT_REWRITE` (or `PYTEST_DONT_REWRITE`) in a module's docstring.
-Helper modules that aren't test files are left alone.
+take as long as without rewriting.
+
+It is off by default, where a failing assert shows the test's local
+variables instead, and on by default with `--pytest-compat`, since pytest
+suites expect it. `--assert=plain` turns it off in either mode, and
+`OK_DONT_REWRITE` (or `PYTEST_DONT_REWRITE`) in a module's docstring leaves
+that module alone. Helper modules that aren't test files are left alone.
 
 ### Soft checks
 
@@ -207,7 +213,7 @@ fixtures (tmp_path, monkeypatch, capsys, caplog, recwarn, ...), fixtures from
 installed plugins, `filterwarnings` from the ini file, and pytest's default
 import mode. pytest must be installed; ok uses it as a library for
 `pytest.raises`, `approx` and the like. Asserts are rewritten as in pytest
-(see [Failing asserts](#failing-asserts)). There is no hook system beyond
+(see [Failing asserts](#failing-asserts); `--assert=plain` turns that off). There is no hook system beyond
 `pytest_addoption` and `pytest_make_parametrize_id`.
 
 Checked on four projects' suites (December 2026, 4-core Linux, Python 3.13);

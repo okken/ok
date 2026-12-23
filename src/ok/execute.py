@@ -33,7 +33,7 @@ CONFTEST = "conftest.py"
 
 class Executor:
     def __init__(
-        self, root: str, capture: bool = True, worker: str = "main", resource_check: bool = False, rewrite: bool = True
+        self, root: str, capture: bool = True, worker: str = "main", resource_check: bool = False, rewrite: bool = False
     ):
         self.root = root
         self.rewrite = rewrite
