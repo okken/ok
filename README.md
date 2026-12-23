@@ -59,7 +59,30 @@ def test_later():
 * Tests that share something with state can be kept from running at the same
   time; see [Shared resources](#shared-resources).
 * Built-in fixtures: `tmp_path`, `check`.
-* Failing asserts show the test's local variables (no assertion rewriting).
+* Failing asserts explain themselves, see [Failing asserts](#failing-asserts).
+
+### Failing asserts
+
+ok rewrites the `assert` statements in test files and `conftest.py` as it
+imports them, so a failure shows the values involved, in pytest's format:
+
+```
+_____ FAILED test_math.py::test_double
+[call]
+  File "test_math.py", line 5, in test_double
+    assert double(2) == 5
+AssertionError: assert 4 == 5
+ +  where 4 = double(2)
+```
+
+Each part of the expression is evaluated once, as written; nothing is run
+again to explain a failure. The rewritten code is cached in `__pycache__`
+(as `test_math.cpython-313-ok-rw1.pyc`), so it costs something only the
+first time a file is run after an edit: about 0.13 ms per assert, roughly
+2.4 times less than pytest's own rewriting. With the cache in place, runs
+take as long as with `--assert=plain`. `ok --assert=plain` turns it off, as
+does `OK_DONT_REWRITE` (or `PYTEST_DONT_REWRITE`) in a module's docstring.
+Helper modules that aren't test files are left alone.
 
 ### Soft checks
 
@@ -183,12 +206,13 @@ xfail, usefixtures, filterwarnings and anyio marks, the common built-in
 fixtures (tmp_path, monkeypatch, capsys, caplog, recwarn, ...), fixtures from
 installed plugins, `filterwarnings` from the ini file, and pytest's default
 import mode. pytest must be installed; ok uses it as a library for
-`pytest.raises`, `approx` and the like. There is no assertion rewriting and no
-hook system beyond `pytest_addoption` and `pytest_make_parametrize_id`.
+`pytest.raises`, `approx` and the like. Asserts are rewritten as in pytest
+(see [Failing asserts](#failing-asserts)). There is no hook system beyond
+`pytest_addoption` and `pytest_make_parametrize_id`.
 
 Checked on four projects' suites (December 2026, 4-core Linux, Python 3.13);
-each test gets the same outcome as under pytest, except 7 Pydantic tests that
-check the text pytest's assertion rewriting produces:
+each test gets the same outcome as under pytest (the 7 Pydantic tests that
+check the text of pytest's assertion messages pass now too):
 
 | suite | tests | pytest | pytest -n 4 | ok -n 0 | ok -n 4 |
 |---|---|---|---|---|---|
@@ -252,7 +276,7 @@ fair fight, but it shows the effect of not collecting first.
 
 * Run-time parametrization driven by fixtures (a fixture deciding how many
   cases a test has).
-* Test classes, marks, `raises` (there is `check.raises`), assertion rewriting.
+* Test classes, marks, `raises` (there is `check.raises`).
 * Starting tests in the main process while workers spin up.
 * Tearing down a module fixture when its module is done, not when the worker
   ends.
