@@ -64,7 +64,15 @@ def cleanup_tmp() -> None:
         shutil.rmtree(_tmp_root, ignore_errors=True)
 
 
-BUILTINS = fixtures_in({"tmp_path": tmp_path}, "ok")
+@fixture(name="check")
+def _check_fixture():
+    """``from ok import check`` without the import."""
+    from ok.checks import check
+
+    return check
+
+
+BUILTINS = fixtures_in({"tmp_path": tmp_path, "check": _check_fixture}, "ok")
 
 
 # --- runtime ----------------------------------------------------------------
