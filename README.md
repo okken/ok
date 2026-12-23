@@ -51,8 +51,10 @@ def test_later():
 * Fixtures come from the test module and any `conftest.py` files between the
   current directory and the test file (closer ones win). A fixture can
   `return` a value or `yield` one and clean up after the yield.
-* Scopes: `function` (default), `module`, `session`. In this prototype,
-  `module` and `session` are per worker process.
+* Scopes: `function` (default), `module`, `session`. A test file that uses a
+  `module` fixture (defined in the file or a `conftest.py` above it) runs on
+  one worker, so the fixture runs once per module. Files without one are
+  still split across workers. `session` fixtures run once per worker process.
 * Fixtures can use parametrized values by name (see `examples/demo/sub`).
 * Built-in fixture: `tmp_path`.
 * Failing asserts show the test's local variables (no assertion rewriting).
@@ -122,8 +124,9 @@ fair fight, but it shows the effect of not collecting first.
 * Run-time parametrization driven by fixtures (a fixture deciding how many
   cases a test has).
 * Test classes, marks, `raises`, assertion rewriting.
-* Scheduling that keeps a module's tests on one worker (so module fixtures run
-  once), and starting tests in the main process while workers spin up.
+* Starting tests in the main process while workers spin up.
+* Tearing down a module fixture when its module is done, not when the worker
+  ends.
 * An extension mechanism, with hooks in a few chosen places only.
 
 ## Development

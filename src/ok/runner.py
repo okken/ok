@@ -23,7 +23,7 @@ import sys
 import threading
 import time
 
-from ok.discover import iter_items
+from ok.discover import iter_batches, iter_items
 from ok.execute import ERROR, FAILED, Executor
 
 
@@ -105,22 +105,34 @@ def _run_inline(opts: Options, on_result, summary: Summary) -> None:
         summary.session_errors += ex.close()
 
 
-def _worker_main(wid: int, root: str, capture: bool, tasks, conn, stop) -> None:
+def _worker_main(wid: int, root: str, capture: bool, tasks, conn, stop, first=None) -> None:
     # conn.send is synchronous, so "start" is delivered before the test runs.
     # That is how a crash gets pinned on the test that caused it.
     sys.path.insert(0, root)
     ex = Executor(root, capture=capture, worker=f"w{wid}")
     try:
         while not stop.is_set():
-            item = tasks.get()
-            if item is None:
+            work, first = (first, None) if first else (tasks.get(), None)
+            if work is None:
                 break
-            conn.send(("start", item.nodeid))
-            for r in ex.run(item):
-                conn.send(("result", r))
+            if not isinstance(work, list):
+                _run_one(work, ex, conn)
+                continue
+            # A whole file, kept on this worker so its module fixtures run once.
+            conn.send(("took", work))  # so a crash can hand on the rest of the file
+            for item in work:
+                if stop.is_set():
+                    break
+                _run_one(item, ex, conn)
     finally:
         conn.send(("done", ex.close()))
         conn.close()
+
+
+def _run_one(item, ex: Executor, conn) -> None:
+    conn.send(("start", item.nodeid))
+    for r in ex.run(item):
+        conn.send(("result", r))
 
 
 class _Worker:
@@ -129,6 +141,7 @@ class _Worker:
         self.proc = proc
         self.conn = conn
         self.running: str | None = None  # nodeid of the test it is running
+        self.batch: list = []  # the last whole file it took, to hand on if it crashes
 
 
 def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
@@ -139,12 +152,12 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
     fed_all = threading.Event()
     feed_error: list[BaseException] = []
 
-    def start_worker() -> None:
+    def start_worker(first=None) -> None:
         wid = len(workers)
         reader, writer = ctx.Pipe(duplex=False)
         p = ctx.Process(
             target=_worker_main,
-            args=(wid, opts.root, opts.capture, tasks, writer, stop),
+            args=(wid, opts.root, opts.capture, tasks, writer, stop, first),
             name=f"ok-worker-{wid}",
             daemon=True,
         )
@@ -156,10 +169,10 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
 
     def feed() -> None:
         try:
-            for item in iter_items(opts.paths, opts.keyword, opts.root):
+            for work in iter_batches(opts.paths, opts.keyword, opts.root):
                 if stop.is_set():
                     break
-                tasks.put(item)
+                tasks.put(work)
         except BaseException as e:  # noqa: BLE001
             feed_error.append(e)
         finally:
@@ -196,6 +209,8 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
                         elif kind == "result":
                             if on_result(payload):
                                 stop.set()
+                        elif kind == "took":
+                            w.batch, w.running = payload, None
                         elif kind == "done":
                             summary.session_errors += payload
                             del live[w.wid]
@@ -206,7 +221,10 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
                     del live[w.wid]
                     _report_crash(w, on_result, summary)
                     if not stop.is_set():
-                        start_worker()  # keep the pool at strength so queued tests still run
+                        # Keep the pool at strength so queued tests still run. The
+                        # replacement first runs what was left of the crashed batch.
+                        rest = _left_over(w)
+                        start_worker(rest)
                         live[len(workers) - 1] = workers[len(workers) - 1]
     except KeyboardInterrupt:
         stop.set()
@@ -221,6 +239,14 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
                 w.proc.terminate()
     if feed_error:
         raise feed_error[0]
+
+
+def _left_over(w: _Worker) -> list:
+    """Tests of a crashed worker's file that never started."""
+    if w.running is None:
+        return w.batch  # died after taking the file, before its first test
+    ids = [i.nodeid for i in w.batch]
+    return w.batch[ids.index(w.running) + 1 :] if w.running in ids else []
 
 
 def _report_crash(w: _Worker, on_result, summary: Summary) -> None:
