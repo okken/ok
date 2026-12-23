@@ -43,6 +43,7 @@ class Options:
         capture: bool = True,
         root: str | None = None,
         compat: bool = False,
+        rewrite: bool = True,
     ):
         self.paths = paths
         self.workers = workers
@@ -51,14 +52,15 @@ class Options:
         self.capture = capture
         self.root = root or os.getcwd()
         self.compat = compat  # --pytest-compat: run pytest-style suites (see compat.py)
+        self.rewrite = rewrite  # rewrite asserts in test files and conftest.py (see rewrite.py)
 
 
-def _executor(root: str, capture: bool, compat: bool, worker: str = "main") -> Executor:
+def _executor(root: str, capture: bool, compat: bool, worker: str = "main", rewrite: bool = True) -> Executor:
     if compat:
         from ok.compat import CompatExecutor
 
-        return CompatExecutor(root, capture=capture, worker=worker)
-    return Executor(root, capture=capture, worker=worker)
+        return CompatExecutor(root, capture=capture, worker=worker, rewrite=rewrite)
+    return Executor(root, capture=capture, worker=worker, rewrite=rewrite)
 
 
 def _batches(opts: Options):
@@ -124,7 +126,7 @@ def run(opts: Options, reporter) -> Summary:
 
 
 def _run_inline(opts: Options, on_result, summary: Summary) -> None:
-    ex = _executor(opts.root, opts.capture, opts.compat)
+    ex = _executor(opts.root, opts.capture, opts.compat, rewrite=opts.rewrite)
     try:
         for item in _items(opts):
             stop = False
@@ -190,12 +192,14 @@ class _LaneSource:
         return None, False
 
 
-def _worker_main(wid: int, root: str, capture: bool, compat: bool, tasks, conn, stop, first=None, lane=None) -> None:
+def _worker_main(
+    wid: int, root: str, capture: bool, compat: bool, tasks, conn, stop, first=None, lane=None, rewrite: bool = True
+) -> None:
     # conn.send is synchronous, so "start" is delivered before the test runs.
     # That is how a crash gets pinned on the test that caused it.
     # ``first`` is (work, from_lane): what was left of a crashed worker's file.
     sys.path.insert(0, root)
-    ex = _executor(root, capture, compat, worker=f"w{wid}")
+    ex = _executor(root, capture, compat, worker=f"w{wid}", rewrite=rewrite)
     source = _LaneSource(tasks, lane) if lane is not None else _SharedSource(tasks)
     try:
         while not stop.is_set():
@@ -253,7 +257,7 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
         reader, writer = ctx.Pipe(duplex=False)
         p = ctx.Process(
             target=_worker_main,
-            args=(wid, opts.root, opts.capture, opts.compat, tasks, writer, stop, first, lane if slot == 0 else None),
+            args=(wid, opts.root, opts.capture, opts.compat, tasks, writer, stop, first, lane if slot == 0 else None, opts.rewrite),
             name=f"ok-worker-{wid}",
             daemon=True,
         )

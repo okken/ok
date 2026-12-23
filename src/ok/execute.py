@@ -32,8 +32,11 @@ CONFTEST = "conftest.py"
 
 
 class Executor:
-    def __init__(self, root: str, capture: bool = True, worker: str = "main", resource_check: bool = False):
+    def __init__(
+        self, root: str, capture: bool = True, worker: str = "main", resource_check: bool = False, rewrite: bool = True
+    ):
         self.root = root
+        self.rewrite = rewrite
         self.capture = capture
         self.worker = worker
         # True in workers that don't run resource tests: a test that turns out to
@@ -42,6 +45,10 @@ class Executor:
         self.fixtures = FixtureManager()
         self._modules: dict[str, ModuleType | BaseException] = {}
         self._available: dict[str, dict[str, FixtureDef]] = {}
+        if rewrite:
+            from ok import rewrite as _rewrite
+
+            _rewrite.install(root)  # also covers test modules imported by other tests
 
     # --- importing ------------------------------------------------------
 
@@ -57,7 +64,13 @@ class Executor:
         if directory not in sys.path:
             sys.path.insert(0, directory)  # so tests can import helpers next to them
         try:
-            spec = importlib.util.spec_from_file_location(modname, path)
+            loader = None
+            if self.rewrite:
+                from ok.rewrite import RewritingLoader, should_rewrite
+
+                if should_rewrite(path):
+                    loader = RewritingLoader(modname, path)
+            spec = importlib.util.spec_from_file_location(modname, path, loader=loader)
             module = importlib.util.module_from_spec(spec)
             sys.modules[modname] = module
             spec.loader.exec_module(module)
