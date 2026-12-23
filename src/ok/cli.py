@@ -24,6 +24,12 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("-x", "--exitfirst", action="store_true", help="stop after the first failure")
     p.add_argument("-s", dest="capture", action="store_false", help="don't capture print output")
     p.add_argument("-v", "--verbose", action="store_true", help="one line per test")
+    p.add_argument(
+        "--pytest-compat",
+        dest="compat",
+        action="store_true",
+        help="run an existing pytest suite: pytest fixtures, marks and classes (needs pytest installed)",
+    )
     p.add_argument("--version", action="version", version=f"ok {__version__}")
     return p.parse_args(argv)
 
@@ -38,16 +44,22 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError:
             print(f"ok: -n expects a number or 'auto', got {args.workers!r}", file=sys.stderr)
             return 4
-    for path in args.paths:
+    paths = args.paths
+    if args.compat:
+        from ok.compat import compat_paths
+
+        paths = compat_paths(paths, os.getcwd())
+    for path in paths:
         if not os.path.exists(path):
             print(f"ok: no such file or directory: {path}", file=sys.stderr)
             return 4
     opts = Options(
-        paths=args.paths,
+        paths=paths,
         workers=workers,
         keyword=args.keyword,
         exitfirst=args.exitfirst,
         capture=args.capture,
+        compat=args.compat,
     )
     return run(opts, Reporter(verbose=args.verbose)).exit_code
 
