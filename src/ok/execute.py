@@ -31,10 +31,13 @@ CONFTEST = "conftest.py"
 
 
 class Executor:
-    def __init__(self, root: str, capture: bool = True, worker: str = "main"):
+    def __init__(self, root: str, capture: bool = True, worker: str = "main", resource_check: bool = False):
         self.root = root
         self.capture = capture
         self.worker = worker
+        # True in workers that don't run resource tests: a test that turns out to
+        # use a resource there is reported, not run alongside the others.
+        self.resource_check = resource_check
         self.fixtures = FixtureManager()
         self._modules: dict[str, ModuleType | BaseException] = {}
         self._available: dict[str, dict[str, FixtureDef]] = {}
@@ -106,6 +109,11 @@ class Executor:
             for p in inspect.signature(func).parameters.values()
             if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) and p.default is p.empty
         ]
+        if self.resource_check:
+            missed = _resources_used(func, argnames, available)
+            if missed:
+                yield self._result(item.nodeid, item, ERROR, start, longrepr=_missed_resource(missed))
+                return
         for case_id, given in _cases(func):
             nodeid = item.nodeid + (f"[{case_id}]" if case_id else "")
             yield self._call(item, nodeid, func, argnames, available, given)
@@ -160,6 +168,36 @@ class Executor:
         errors = [_format_exc(e, "teardown") for e in self.fixtures.finish_all()]
         cleanup_tmp()
         return errors
+
+
+def _resources_used(func, argnames: list[str], available: dict[str, FixtureDef]) -> dict[str, str]:
+    """Resource name -> where it comes from, for a test and the fixtures it reaches."""
+    found = {r: "@ok.resource on the test" for r in getattr(func, "__ok_resources__", ())}
+    params = {n for names, _, _ in getattr(func, "__ok_params__", ()) for n in names}
+    seen: set[str] = set()
+    todo = [n for n in argnames if n not in params]
+    while todo:
+        name = todo.pop()
+        fdef = available.get(name)
+        if name in seen or fdef is None:
+            continue
+        seen.add(name)
+        for r in fdef.resources:
+            found.setdefault(r, f"fixture {name!r} from {fdef.origin}")
+        todo.extend(fdef.argnames)
+    return found
+
+
+def _missed_resource(found: dict[str, str]) -> str:
+    lines = ["[setup] this test uses a shared resource, but ok couldn't see that before running it,"]
+    lines.append("so it was not sent to the worker that runs resource tests one at a time. It did not run.")
+    for r, where in found.items():
+        lines.append(f"    resource {r!r}: {where}")
+    lines.append(
+        "Define the fixture with @ok.fixture in the test file or a conftest.py instead of importing it,"
+    )
+    lines.append("or add @ok.resource(...) to the test. With -n 0 every test runs one at a time.")
+    return "\n".join(lines)
 
 
 def _cases(func) -> Iterator[tuple[str, dict[str, Any]]]:

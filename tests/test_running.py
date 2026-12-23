@@ -1,3 +1,5 @@
+import textwrap
+
 import ok
 
 from helpers import run_ok, write
@@ -216,3 +218,120 @@ def test_crash_inside_a_kept_together_file_runs_the_rest_of_it(tmp_path):
     assert code == 1
     assert "died (exit code 3)" in out
     assert "3 passed" in out
+
+
+RESOURCE_SUITE = {
+    "conftest.py": """
+        import ok, os, time
+
+        def log(line):
+            with open(os.path.join(os.path.dirname(__file__), "log.txt"), "a") as f:
+                f.write(line + "\\n")
+
+        @ok.fixture(scope="session", resource="instrument")
+        def instrument():
+            log(f"open {os.getpid()}")
+            yield "scope"
+            log(f"close {os.getpid()}")
+
+        @ok.fixture
+        def reading(instrument):  # uses the resource through another fixture
+            return instrument
+    """,
+    "test_hw.py": textwrap.dedent("""
+        import os, time
+        from conftest import log
+
+        def _use(name):
+            log(f"start {name} {os.getpid()} {time.time()}")
+            time.sleep(0.02)
+            log(f"end {name} {os.getpid()} {time.time()}")
+    """) + "".join(f"\ndef test_hw_{i}(reading):\n    _use('hw_{i}')\n" for i in range(12)),
+    "test_files.py": textwrap.dedent("""
+        import ok, os, time
+        from conftest import log
+
+        @ok.resource("instrument")
+        def test_marked():
+            log(f"start marked {os.getpid()} {time.time()}")
+            time.sleep(0.02)
+            log(f"end marked {os.getpid()} {time.time()}")
+    """) + "".join(f"\ndef test_plain_{i}():\n    time.sleep(0.02)\n" for i in range(24)),
+}
+
+
+def _intervals(log):
+    starts, spans = {}, []
+    for line in log:
+        kind, *rest = line.split()
+        if kind == "start":
+            starts[rest[0]] = (int(rest[1]), float(rest[2]))
+        elif kind == "end":
+            pid, t0 = starts.pop(rest[0])
+            spans.append((t0, float(rest[2]), pid))
+    return sorted(spans)
+
+
+def test_resource_tests_run_one_at_a_time_on_one_worker(tmp_path):
+    write(tmp_path, RESOURCE_SUITE)
+    code, out = run_ok(tmp_path, "-n4")
+    assert code == 0, out
+    assert "37 passed" in out
+    log = (tmp_path / "log.txt").read_text().splitlines()
+    spans = _intervals(log)
+    assert len(spans) == 13
+    assert len({pid for _, _, pid in spans}) == 1  # all on one worker
+    for (_, end, _), (start, _, _) in zip(spans, spans[1:]):
+        assert end <= start  # never overlapping
+    # The session fixture with the resource was set up and torn down once.
+    assert sum(line.startswith("open") for line in log) == 1
+    assert sum(line.startswith("close") for line in log) == 1
+
+
+def test_crash_in_a_resource_test_hands_the_rest_to_a_new_resource_worker(tmp_path):
+    write(tmp_path, {
+        "conftest.py": "import ok\n\n@ok.fixture(resource='db')\ndef db():\n    return 1\n",
+        "test_a.py": "import os\n\ndef test_crash(db):\n    os._exit(3)\n" + "".join(f"\ndef test_after_{i}(db): pass\n" for i in range(5)) + "".join(
+            f"\ndef test_plain_{i}(): pass\n" for i in range(5)
+        ),
+    })
+    code, out = run_ok(tmp_path, "-n2", "-v")
+    assert code == 1
+    assert "died (exit code 3)" in out
+    assert "10 passed" in out
+
+
+def test_a_resource_ok_could_not_see_is_reported_not_run_in_parallel(tmp_path):
+    write(tmp_path, {
+        "helpers_db.py": "import ok\n\n@ok.fixture(resource='db')\ndef db():\n    return 1\n",
+        "conftest.py": "from helpers_db import db  # imported: discovery can't see it\n",
+        "test_a.py": "def test_db(db): pass\ndef test_plain(): pass\n",
+    })
+    code, out = run_ok(tmp_path, "-n2")
+    assert code == 1
+    assert "resource 'db': fixture 'db'" in out
+    assert "1 error, 1 passed" in out or "1 passed, 1 error" in out
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 0, out
+
+
+def test_exitfirst_with_queued_resource_tests_stops(tmp_path):
+    write(tmp_path, {
+        "conftest.py": "import ok\n\n@ok.fixture(resource='db')\ndef db():\n    return 1\n",
+        "test_a.py": "def test_fail(db):\n    assert False\n" + "".join(f"\ndef test_{i}(db): pass\n" for i in range(3000)),
+    })
+    code, out = run_ok(tmp_path, "-n2", "-x")
+    assert code == 1
+    assert "1 failed" in out
+
+
+def test_resource_names_are_checked():
+    import ok
+
+    for bad in ("", 3):
+        try:
+            ok.fixture(resource=bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"resource={bad!r} was accepted")
