@@ -42,6 +42,7 @@ class Options:
         exitfirst: bool = False,
         capture: bool = True,
         root: str | None = None,
+        compat: bool = False,
     ):
         self.paths = paths
         self.workers = workers
@@ -49,6 +50,30 @@ class Options:
         self.exitfirst = exitfirst
         self.capture = capture
         self.root = root or os.getcwd()
+        self.compat = compat  # --pytest-compat: run pytest-style suites (see compat.py)
+
+
+def _executor(root: str, capture: bool, compat: bool, worker: str = "main") -> Executor:
+    if compat:
+        from ok.compat import CompatExecutor
+
+        return CompatExecutor(root, capture=capture, worker=worker)
+    return Executor(root, capture=capture, worker=worker)
+
+
+def _batches(opts: Options):
+    if opts.compat:
+        from ok.compat import iter_compat_batches
+
+        # compat mode has no ok.resource lane
+        return ((work, False) for work in iter_compat_batches(opts.paths, opts.keyword, opts.root))
+    return iter_batches(opts.paths, opts.keyword, opts.root)
+
+
+def _items(opts: Options):
+    if not opts.compat:
+        return iter_items(opts.paths, opts.keyword, opts.root)
+    return (i for work, _ in _batches(opts) for i in (work if isinstance(work, list) else [work]))
 
 
 class Summary:
@@ -99,9 +124,9 @@ def run(opts: Options, reporter) -> Summary:
 
 
 def _run_inline(opts: Options, on_result, summary: Summary) -> None:
-    ex = Executor(opts.root, capture=opts.capture)
+    ex = _executor(opts.root, opts.capture, opts.compat)
     try:
-        for item in iter_items(opts.paths, opts.keyword, opts.root):
+        for item in _items(opts):
             stop = False
             for r in ex.run(item):
                 stop = on_result(r) or stop
@@ -165,12 +190,12 @@ class _LaneSource:
         return None, False
 
 
-def _worker_main(wid: int, root: str, capture: bool, tasks, conn, stop, first=None, lane=None) -> None:
+def _worker_main(wid: int, root: str, capture: bool, compat: bool, tasks, conn, stop, first=None, lane=None) -> None:
     # conn.send is synchronous, so "start" is delivered before the test runs.
     # That is how a crash gets pinned on the test that caused it.
     # ``first`` is (work, from_lane): what was left of a crashed worker's file.
     sys.path.insert(0, root)
-    ex = Executor(root, capture=capture, worker=f"w{wid}")
+    ex = _executor(root, capture, compat, worker=f"w{wid}")
     source = _LaneSource(tasks, lane) if lane is not None else _SharedSource(tasks)
     try:
         while not stop.is_set():
@@ -228,7 +253,7 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
         reader, writer = ctx.Pipe(duplex=False)
         p = ctx.Process(
             target=_worker_main,
-            args=(wid, opts.root, opts.capture, tasks, writer, stop, first, lane if slot == 0 else None),
+            args=(wid, opts.root, opts.capture, opts.compat, tasks, writer, stop, first, lane if slot == 0 else None),
             name=f"ok-worker-{wid}",
             daemon=True,
         )
@@ -243,7 +268,7 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
 
     def feed() -> None:
         try:
-            for work, uses_resource in iter_batches(opts.paths, opts.keyword, opts.root):
+            for work, uses_resource in _batches(opts):
                 if stop.is_set():
                     break
                 (lane if uses_resource else tasks).put(work)
