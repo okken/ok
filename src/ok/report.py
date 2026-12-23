@@ -7,9 +7,10 @@ import sys
 
 from ok.execute import ERROR, FAILED, PASSED, SKIPPED
 
-CHARS = {PASSED: ".", FAILED: "F", ERROR: "E", SKIPPED: "s"}
-WORDS = {PASSED: "PASSED", FAILED: "FAILED", ERROR: "ERROR", SKIPPED: "SKIPPED"}
-COLORS = {PASSED: "32", FAILED: "31", ERROR: "31", SKIPPED: "33"}
+XFAILED, XPASSED = "xfailed", "xpassed"  # only from --pytest-compat
+CHARS = {PASSED: ".", FAILED: "F", ERROR: "E", SKIPPED: "s", XFAILED: "x", XPASSED: "X"}
+WORDS = {PASSED: "PASSED", FAILED: "FAILED", ERROR: "ERROR", SKIPPED: "SKIPPED", XFAILED: "XFAIL", XPASSED: "XPASS"}
+COLORS = {PASSED: "32", FAILED: "31", ERROR: "31", SKIPPED: "33", XFAILED: "33", XPASSED: "33"}
 
 
 class Reporter:
@@ -38,10 +39,10 @@ class Reporter:
         outcome = r["outcome"]
         if outcome in (FAILED, ERROR):
             self.problems.append(r)
-        elif outcome == SKIPPED:
+        elif outcome in (SKIPPED, XFAILED, XPASSED):
             self.skips.append(r)
         if self.verbose:
-            extra = f" ({r['longrepr']})" if outcome == SKIPPED and r["longrepr"] else ""
+            extra = f" ({r['longrepr']})" if outcome in (SKIPPED, XFAILED, XPASSED) and r["longrepr"] else ""
             self.write(f"{r['nodeid']} {self._c(WORDS[outcome], outcome)}{extra}\n")
         else:
             self.write(self._c(CHARS[outcome], outcome))
@@ -62,7 +63,7 @@ class Reporter:
             self.write(f"\nERROR at end of session\n{err}\n")
 
         parts = []
-        for outcome in (FAILED, ERROR, PASSED, SKIPPED):
+        for outcome in (FAILED, ERROR, PASSED, SKIPPED, XFAILED, XPASSED):
             n = summary.counts.get(outcome, 0)
             if n:
                 parts.append(self._c(f"{n} {outcome}", outcome))
