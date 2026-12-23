@@ -35,6 +35,7 @@ and the cache means they run once per edited file.
 from __future__ import annotations
 
 import ast
+import builtins
 import difflib
 import fnmatch
 import importlib.abc
@@ -164,6 +165,8 @@ def _write_pyc(pyc: str, code, st: os.stat_result) -> None:
 
 
 def rewrite_source(source: bytes, filename: str):
+    if b"assert" not in source:
+        return compile(source, filename, "exec", dont_inherit=True)  # nothing to rewrite: skip the Python-level AST
     tree = ast.parse(source, filename=filename)
     if not _dont_rewrite(tree):
         rewrite_tree(tree)
@@ -224,12 +227,8 @@ def _helper(name: str) -> ast.expr:
     return ast.Attribute(ast.Name(HELPERS, ast.Load()), name, ast.Load())
 
 
-def _call(name: str, *args: ast.expr) -> ast.Call:
-    return ast.Call(_helper(name), list(args), [])
-
-
-def _s(text: str) -> ast.Constant:
-    return ast.Constant(text)
+def _builtin_call(name: str) -> ast.Call:
+    return ast.Call(ast.Attribute(_helper("builtins"), name, ast.Load()), [], [])
 
 
 BINOP = {
@@ -247,11 +246,20 @@ CMPOP = {
 class _AssertRewriter:
     """Turns one ``assert`` into statements.
 
-    Each sub-expression is evaluated once into a hidden local (``@ok_N``, a
-    name Python code can't spell). The explanation is a list of string parts:
-    constants plus expressions over those locals, joined only on failure.
-    Markers follow pytest: ``\\n{`` opens a "where" line, ``\\n}`` closes it,
-    ``\\n~`` continues one.
+    Each sub-expression that isn't a plain name or constant is evaluated once
+    into a hidden local (``@ok_N``, a name Python code can't spell). The
+    explanation is a template: one constant (nested tuples), so it adds almost
+    nothing to compile. Only on failure, ``explain`` renders it from the frame's
+    locals and globals. A temp that never ran (the right side of a false
+    ``and``) is simply missing there, so it isn't shown.
+
+    Template items: a ``str`` is literal text; ``("r", ref)`` is a value's repr;
+    ``("name", id)`` a name (repr for locals and data, the name for globals
+    such as functions); ``("cmp", op, left, right, parts)`` a comparison;
+    ``("ran", sep, counter, alternatives)`` the operands of ``and``/``or`` that
+    ran; ``("last", counter, alternatives)`` the false link of a chain. A ref is
+    ``("t", temp)``, ``("n", name)`` or ``("k", constant)``. ``\\n{``, ``\\n}``
+    and ``\\n~`` mark "where" lines, as in pytest.
     """
 
     def __init__(self, node: ast.Assert):
@@ -266,26 +274,20 @@ class _AssertRewriter:
         self.temps.append(name)
         return name
 
-    def assign(self, value: ast.expr) -> ast.Name:
+    def assign(self, value: ast.expr) -> tuple[ast.Name, tuple]:
         name = self.temp()
         self.stmts.append(ast.Assign([ast.Name(name, ast.Store())], value))
-        return ast.Name(name, ast.Load())
+        return ast.Name(name, ast.Load()), ("t", name)
 
     def statements(self) -> list[ast.stmt]:
         node = self.node
-        value, expl = self.visit(node.test)
-        parts: list[ast.expr] = []
+        value, _ref, expl = self.visit(node.test)
+        args = [ast.Constant(tuple(expl)), _builtin_call("locals"), _builtin_call("globals")]
         if node.msg is not None:
-            # The message is evaluated only on failure, like a plain assert.
-            parts.append(_call("format_assertmsg", node.msg))
-            parts.append(_s("\n>assert "))
-        else:
-            parts.append(_s("assert "))
-        parts.extend(expl)
-        joined = ast.Call(ast.Attribute(_s(""), "join", ast.Load()), [ast.List(parts, ast.Load())], [])
-        raise_ = ast.Raise(ast.Call(ast.Name("AssertionError", ast.Load()), [_call("format_explanation", joined)], []))
-        fail = ast.If(ast.UnaryOp(ast.Not(), value), [raise_], [])
-        out = self.stmts + [fail]
+            args.append(node.msg)  # evaluated only on failure, as with a plain assert
+        message = ast.Call(_helper("explain"), args, [])
+        raise_ = ast.Raise(ast.Call(ast.Name("AssertionError", ast.Load()), [message], []))
+        out = self.stmts + [ast.If(ast.UnaryOp(ast.Not(), value), [raise_], [])]
         if self.temps:
             # Drop references on the passing path, so values aren't kept alive.
             out.append(ast.Assign([ast.Name(t, ast.Store()) for t in self.temps], ast.Constant(None)))
@@ -293,177 +295,151 @@ class _AssertRewriter:
             _set_location(stmt, node)
         return out
 
-    # Each visit returns (expression for the value, explanation parts).
+    # Each visit returns (expression for the value, ref to the value, explanation items).
 
-    def visit(self, node: ast.expr) -> tuple[ast.expr, list[ast.expr]]:
+    def visit(self, node: ast.expr):
         method = getattr(self, "visit_" + type(node).__name__, None)
         if method is not None:
             return method(node)
         return self.generic(node)
 
     def generic(self, node: ast.expr):
-        res = self.assign(node)
-        return res, [_call("saferepr", res)]
+        res, ref = self.assign(node)
+        return res, ref, (("r", ref),)
 
     def visit_Name(self, node: ast.Name):
-        # Show the value for locals and plain data; show the name for functions,
-        # classes and modules that come from globals. Same rule as pytest.
-        res = node
-        shown = ast.IfExp(
-            ast.BoolOp(
-                ast.Or(),
-                [
-                    ast.Compare(_s(node.id), [ast.In()], [ast.Call(ast.Name("locals", ast.Load()), [], [])]),
-                    _call("should_repr_global_name", res),
-                ],
-            ),
-            _call("saferepr", res),
-            _s(node.id),
-        )
-        return res, [shown]
+        if not isinstance(node.ctx, ast.Load):
+            return self.generic(node)
+        return node, ("n", node.id), (("name", node.id),)
 
     def visit_Constant(self, node: ast.Constant):
-        return node, [_s(_saferepr(node.value))]
+        ref = ("k", node.value)
+        return node, ref, (("r", ref),)  # repr'd on failure only
 
     def visit_Attribute(self, node: ast.Attribute):
         if not isinstance(node.ctx, ast.Load):
             return self.generic(node)
-        value, value_expl = self.visit(node.value)
-        res = self.assign(ast.Attribute(value, node.attr, ast.Load()))
-        r = _call("saferepr", res)
-        return res, [r, _s("\n{"), r, _s(" = "), *value_expl, _s("." + node.attr), _s("\n}")]
+        value, _, value_expl = self.visit(node.value)
+        res, ref = self.assign(ast.Attribute(value, node.attr, ast.Load()))
+        r = ("r", ref)
+        return res, ref, (r, "\n{", r, " = ", *value_expl, "." + node.attr, "\n}")
 
     def visit_Call(self, node: ast.Call):
-        func, func_expl = self.visit(node.func)
+        func, _, func_expl = self.visit(node.func)
         args, arg_expls = [], []
         for a in node.args:
             if isinstance(a, ast.Starred):
-                v, e = self.visit(a.value)
+                v, _, e = self.visit(a.value)
                 args.append(ast.Starred(v, ast.Load()))
-                arg_expls.append([_s("*"), *e])
+                arg_expls.append(("*", *e))
             else:
-                v, e = self.visit(a)
+                v, _, e = self.visit(a)
                 args.append(v)
                 arg_expls.append(e)
         keywords = []
         for kw in node.keywords:
-            v, e = self.visit(kw.value)
+            v, _, e = self.visit(kw.value)
             keywords.append(ast.keyword(kw.arg, v))
-            arg_expls.append([_s(f"{kw.arg}=" if kw.arg else "**"), *e])
-        res = self.assign(ast.Call(func, args, keywords))
-        r = _call("saferepr", res)
-        call_expl: list[ast.expr] = [*func_expl, _s("(")]
+            arg_expls.append((f"{kw.arg}=" if kw.arg else "**", *e))
+        res, ref = self.assign(ast.Call(func, args, keywords))
+        r = ("r", ref)
+        call_expl: list = [*func_expl, "("]
         for i, e in enumerate(arg_expls):
             if i:
-                call_expl.append(_s(", "))
+                call_expl.append(", ")
             call_expl.extend(e)
-        call_expl.append(_s(")"))
-        return res, [r, _s("\n{"), r, _s(" = "), *call_expl, _s("\n}")]
-
-    def visit_Starred(self, node: ast.Starred):
-        value, expl = self.visit(node.value)
-        return ast.Starred(value, ast.Load()), [_s("*"), *expl]
+        call_expl.append(")")
+        return res, ref, (r, "\n{", r, " = ", *call_expl, "\n}")
 
     def visit_UnaryOp(self, node: ast.UnaryOp):
-        operand, expl = self.visit(node.operand)
-        res = self.assign(ast.UnaryOp(node.op, operand))
+        operand, _, expl = self.visit(node.operand)
+        res, ref = self.assign(ast.UnaryOp(node.op, operand))
         before, _, after = UNARY[type(node.op)].partition("%s")
-        return res, [_s(before), *expl, _s(after)]
+        return res, ref, (before, *expl, after)
 
     def visit_BinOp(self, node: ast.BinOp):
-        left, lexpl = self.visit(node.left)
-        right, rexpl = self.visit(node.right)
-        res = self.assign(ast.BinOp(left, node.op, right))
-        return res, [_s("("), *lexpl, _s(f" {BINOP[type(node.op)]} "), *rexpl, _s(")")]
+        left, _, lexpl = self.visit(node.left)
+        right, _, rexpl = self.visit(node.right)
+        res, ref = self.assign(ast.BinOp(left, node.op, right))
+        return res, ref, ("(", *lexpl, f" {BINOP[type(node.op)]} ", *rexpl, ")")
 
     def visit_BoolOp(self, node: ast.BoolOp):
         """``a and b``: evaluate b only if a is true, and explain only what ran."""
         res = self.temp()
         ran = self.temp()  # how many operands were evaluated
-        outer = self.stmts
+        outer = current = self.stmts
         expls = []
-        current = outer
         for i, operand in enumerate(node.values):
             self.stmts = current
-            value, expl = self.visit(operand)
-            self.stmts.append(ast.Assign([ast.Name(res, ast.Store())], value))
-            self.stmts.append(ast.Assign([ast.Name(ran, ast.Store())], ast.Constant(i + 1)))
-            expls.append(expl)
+            value, _, expl = self.visit(operand)
+            current.append(ast.Assign([ast.Name(res, ast.Store())], value))
+            current.append(ast.Assign([ast.Name(ran, ast.Store())], ast.Constant(i + 1)))
+            expls.append(tuple(expl))
             if i < len(node.values) - 1:
                 cond: ast.expr = ast.Name(res, ast.Load())
                 if isinstance(node.op, ast.Or):
                     cond = ast.UnaryOp(ast.Not(), cond)
                 inner: list[ast.stmt] = []
-                self.stmts.append(ast.If(cond, inner, []))
+                current.append(ast.If(cond, inner, []))
                 current = inner
         self.stmts = outer
         sep = " and " if isinstance(node.op, ast.And) else " or "
-        # On failure: join the explanations of the operands that ran.
-        items = []
-        for i, expl in enumerate(expls):
-            joined = ast.Call(ast.Attribute(_s(""), "join", ast.Load()), [ast.List(expl, ast.Load())], [])
-            if i == 0:
-                items.append(joined)
-            else:
-                ok = ast.Compare(ast.Name(ran, ast.Load()), [ast.Gt()], [ast.Constant(i)])
-                items.append(ast.IfExp(ok, joined, ast.Constant(None)))
-        return ast.Name(res, ast.Load()), [_s("("), _call("join_ran", _s(sep), ast.List(items, ast.Load())), _s(")")]
+        return ast.Name(res, ast.Load()), ("t", res), ("(", ("ran", sep, ran, tuple(expls)), ")")
 
     def visit_Compare(self, node: ast.Compare):
         """Chains short-circuit like Python: ``a < b < c`` stops after a false link."""
-        left, lexpl = self.visit(node.left)
+        left, lref, lexpl = self.visit(node.left)
         if len(node.ops) == 1:
-            right, rexpl = self.visit(node.comparators[0])
-            res = self.assign(ast.Compare(left, node.ops, [right]))
+            right, rref, rexpl = self.visit(node.comparators[0])
+            res, ref = self.assign(ast.Compare(left, node.ops, [right]))
             sym = CMPOP[type(node.ops[0])]
-            default = ast.Call(
-                ast.Attribute(_s(""), "join", ast.Load()), [ast.List([*lexpl, _s(f" {sym} "), *rexpl], ast.Load())], []
-            )
-            return res, [_call("reprcompare", _s(sym), left, right, default)]
-        # A chain: evaluate link by link, stop at the first false one.
+            return res, ref, (("cmp", sym, lref, rref, (*lexpl, f" {sym} ", *rexpl)),)
+        # A chain: evaluate link by link, stop at the first false one; explain that one.
         res = self.temp()
         ran = self.temp()
-        outer = self.stmts
-        current = outer
+        outer = current = self.stmts
         links = []
         for i, (op, comp) in enumerate(zip(node.ops, node.comparators)):
             self.stmts = current
-            right, rexpl = self.visit(comp)
-            link = ast.Compare(left, [op], [right])
-            self.stmts.append(ast.Assign([ast.Name(res, ast.Store())], link))
-            self.stmts.append(ast.Assign([ast.Name(ran, ast.Store())], ast.Constant(i + 1)))
+            right, rref, rexpl = self.visit(comp)
+            current.append(ast.Assign([ast.Name(res, ast.Store())], ast.Compare(left, [op], [right])))
+            current.append(ast.Assign([ast.Name(ran, ast.Store())], ast.Constant(i + 1)))
             sym = CMPOP[type(op)]
-            default = ast.Call(
-                ast.Attribute(_s(""), "join", ast.Load()), [ast.List([*lexpl, _s(f" {sym} "), *rexpl], ast.Load())], []
-            )
-            text = _call("reprcompare", _s(sym), left, right, default)
-            links.append(text if i == 0 else ast.IfExp(
-                ast.Compare(ast.Name(ran, ast.Load()), [ast.Gt()], [ast.Constant(i)]), text, ast.Constant(None)
-            ))
+            links.append((("cmp", sym, lref, rref, (*lexpl, f" {sym} ", *rexpl)),))
             if i < len(node.ops) - 1:
                 inner: list[ast.stmt] = []
-                self.stmts.append(ast.If(ast.Name(res, ast.Load()), inner, []))
+                current.append(ast.If(ast.Name(res, ast.Load()), inner, []))
                 current = inner
-            left, lexpl = right, rexpl
+            left, lref, lexpl = right, rref, rexpl
         self.stmts = outer
-        # Like pytest, explain only the last link that ran (the false one).
-        return ast.Name(res, ast.Load()), [_call("last_ran", ast.List(links, ast.Load()))]
+        return ast.Name(res, ast.Load()), ("t", res), (("last", ran, tuple(links)),)
 
     # Expressions with their own scope or evaluation rules are evaluated as a whole.
     visit_Lambda = visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp = generic
     visit_Await = visit_Yield = visit_YieldFrom = visit_NamedExpr = visit_IfExp = generic
+    visit_Starred = generic
 
 
-def _set_location(stmt: ast.stmt, like: ast.stmt) -> None:
-    """Every new node points at the assert, so tracebacks show the assert line."""
-    for n in ast.walk(stmt):
+def _set_location(node: ast.AST, like: ast.stmt) -> None:
+    """Every new node points at the assert, so tracebacks show the assert line.
+
+    Nodes from the original assert already have a location, and so does
+    everything under them, so the walk stops there.
+    """
+    todo = [node]
+    lineno, col, end_lineno, end_col = like.lineno, like.col_offset, like.end_lineno, like.end_col_offset
+    while todo:
+        n = todo.pop()
         if "lineno" in n._attributes:
-            if getattr(n, "lineno", None) is None:
-                n.lineno = like.lineno
-                n.col_offset = like.col_offset
-            if getattr(n, "end_lineno", None) is None:
-                n.end_lineno = like.end_lineno
-                n.end_col_offset = like.end_col_offset
+            if getattr(n, "lineno", None) is not None:
+                continue
+            n.lineno, n.col_offset, n.end_lineno, n.end_col_offset = lineno, col, end_lineno, end_col
+        for field in n._fields:
+            value = getattr(n, field, None)
+            if isinstance(value, ast.AST):
+                todo.append(value)
+            elif isinstance(value, list):
+                todo.extend(v for v in value if isinstance(v, ast.AST))
 
 
 # --- helpers the rewritten code calls (only on failure, apart from nothing) -------------
@@ -490,6 +466,56 @@ def saferepr(obj: Any, maxsize: int = MAXSIZE) -> str:
 _saferepr = saferepr
 
 
+_MISSING = object()
+
+
+def explain(template: tuple, local_ns: dict, global_ns: dict, *msg) -> str:
+    """Build the failure message: the assert's message (if any), then "assert ..." with "where" lines."""
+    text = "".join(_render(template, local_ns, global_ns))
+    if msg:
+        text = format_assertmsg(msg[0]) + "\n>assert " + text
+    else:
+        text = "assert " + text
+    return format_explanation(text)
+
+
+def _lookup(ref: tuple, local_ns: dict, global_ns: dict) -> Any:
+    kind, key = ref
+    if kind == "k":
+        return key
+    if key in local_ns:
+        return local_ns[key]
+    if key in global_ns:
+        return global_ns[key]
+    return getattr(builtins, key, _MISSING)
+
+
+def _render(items, local_ns, global_ns):
+    for item in items:
+        if isinstance(item, str):
+            yield item
+            continue
+        kind = item[0]
+        if kind == "r":
+            yield saferepr(_lookup(item[1], local_ns, global_ns))
+        elif kind == "name":
+            name = item[1]
+            value = _lookup(("n", name), local_ns, global_ns)
+            yield saferepr(value) if name in local_ns or should_repr_global_name(value) else name
+        elif kind == "cmp":
+            _, op, lref, rref, parts = item
+            default = "".join(_render(parts, local_ns, global_ns))
+            yield reprcompare(op, _lookup(lref, local_ns, global_ns), _lookup(rref, local_ns, global_ns), default)
+        elif kind == "ran":
+            _, sep, counter, alternatives = item
+            n = local_ns.get(counter, global_ns.get(counter, 1))
+            yield sep.join("".join(_render(a, local_ns, global_ns)) for a in alternatives[:n])
+        elif kind == "last":
+            _, counter, alternatives = item
+            n = local_ns.get(counter, global_ns.get(counter, 1))
+            yield "".join(_render(alternatives[n - 1], local_ns, global_ns))
+
+
 def should_repr_global_name(obj: Any) -> bool:
     if callable(obj):
         return False
@@ -503,14 +529,6 @@ def format_assertmsg(obj: Any) -> str:
     if isinstance(obj, str):
         return obj.replace("\n", "\n~")
     return saferepr(obj).replace("\\n", "\n~")
-
-
-def join_ran(sep: str, parts: list) -> str:
-    return sep.join(p for p in parts if p is not None)
-
-
-def last_ran(parts: list) -> str:
-    return [p for p in parts if p is not None][-1]
 
 
 def reprcompare(op: str, left: Any, right: Any, default: str) -> str:
