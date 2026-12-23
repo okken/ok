@@ -218,6 +218,9 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
     stop = ctx.Event()
     workers: dict[int, _Worker] = {}
     fed_all = threading.Event()
+    # Held while the feeder ends the queues and while a worker is added, so a
+    # replacement either gets the feeder's end markers or its own, never neither.
+    ending = threading.Lock()
     feed_error: list[BaseException] = []
 
     def start_worker(slot: int, first=None) -> None:
@@ -231,11 +234,12 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
         )
         p.start()
         writer.close()
-        workers[wid] = _Worker(wid, p, reader, slot)
-        if fed_all.is_set():
-            tasks.put(None)  # the feeder's sentinels are spoken for
-            if slot == 0:
-                lane.put(None)  # in case the worker it replaces already took the lane's
+        with ending:
+            workers[wid] = _Worker(wid, p, reader, slot)
+            if fed_all.is_set():
+                tasks.put(None)  # the feeder's sentinels are spoken for
+                if slot == 0:
+                    lane.put(None)  # in case the worker it replaces already took the lane's
 
     def feed() -> None:
         try:
@@ -246,10 +250,11 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
         except BaseException as e:  # noqa: BLE001
             feed_error.append(e)
         finally:
-            lane.put(None)  # before the shared sentinels, so slot 0 can't stop early
-            for _ in range(len(workers)):
-                tasks.put(None)
-            fed_all.set()
+            with ending:
+                lane.put(None)
+                for _ in range(len(workers)):
+                    tasks.put(None)
+                fed_all.set()
 
     # Start workers before the feeder thread exists, so fork happens single-threaded.
     for slot in range(opts.workers):
