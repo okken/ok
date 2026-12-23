@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from typing import Iterator
 
+from ok import checks
 from ok.api import Skipped
 from ok.discover import Item
 from ok.fixtures import BUILTINS, FixtureDef, FixtureError, FixtureManager, cleanup_tmp, fixtures_in
@@ -122,6 +123,7 @@ class Executor:
         start = time.perf_counter()
         out = io.StringIO()
         outcome, longrepr = PASSED, ""
+        checks.begin(self.root)
         with _maybe_capture(self.capture, out):
             # setup
             try:
@@ -149,9 +151,21 @@ class Executor:
             if errors and outcome in (PASSED, SKIPPED):
                 outcome = ERROR
                 longrepr = "\n".join(_format_exc(e, "teardown") for e in errors)
-        return self._result(nodeid, item, outcome, start, longrepr=longrepr, output=out.getvalue())
+        # Failed checks (setup, call and teardown) fail the test, and are
+        # listed ahead of any exception that stopped it.
+        failed_checks = checks.end()
+        if failed_checks:
+            if outcome == SKIPPED:
+                longrepr = f"[skipped after failed checks] {longrepr}"
+            if outcome in (PASSED, SKIPPED):
+                outcome = FAILED
+            text = checks.format_failures(failed_checks)
+            longrepr = f"{text}\n{longrepr}" if longrepr else text
+        return self._result(
+            nodeid, item, outcome, start, longrepr=longrepr, output=out.getvalue(), checks=failed_checks
+        )
 
-    def _result(self, nodeid, item, outcome, start, longrepr="", output="") -> dict:
+    def _result(self, nodeid, item, outcome, start, longrepr="", output="", checks=()) -> dict:
         return {
             "nodeid": nodeid,
             "path": item.relpath,
@@ -161,6 +175,7 @@ class Executor:
             "longrepr": longrepr,
             "output": output,
             "worker": self.worker,
+            "checks": list(checks),
         }
 
     def close(self) -> list[str]:
