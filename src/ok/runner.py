@@ -9,6 +9,11 @@ There is no collection phase. The feeder thread puts each test on the queue
 as soon as it is found, and workers start on the first one right away.
 ``-n 0`` runs everything in this process, in discovery order.
 
+Tests that use a shared resource (a fixture declared with ``resource=``, or
+``@ok.resource``) go on a second queue, the resource lane, instead. Only the
+worker in slot 0 reads it, and it takes lane work before anything else, so
+those tests run one at a time while the other workers keep going.
+
 Rust candidates: the queues and result handling are cheap already; the
 feeder (walk + parse) is the part worth moving to Rust. Running tests stays
 in Python by nature.
@@ -19,6 +24,7 @@ from __future__ import annotations
 import multiprocessing as mp
 import multiprocessing.connection
 import os
+import queue
 import sys
 import threading
 import time
@@ -105,21 +111,80 @@ def _run_inline(opts: Options, on_result, summary: Summary) -> None:
         summary.session_errors += ex.close()
 
 
-def _worker_main(wid: int, root: str, capture: bool, tasks, conn, stop, first=None) -> None:
+class _SharedSource:
+    """Work for every other worker: the shared queue only."""
+
+    def __init__(self, tasks):
+        self.tasks = tasks
+
+    def get(self):
+        return self.tasks.get(), False
+
+
+class _LaneSource:
+    """Work for the slot 0 worker: the resource lane first, then the shared queue.
+
+    The other workers block in ``tasks.get()`` as before. This one checks the
+    lane between tests, and while the lane is still open it waits on the shared
+    queue for at most a couple of milliseconds at a time, so a resource test
+    that gets queued is picked up quickly. Each queue ends with its own
+    ``None``; the worker stops after both.
+    """
+
+    POLL = 0.002
+
+    def __init__(self, tasks, lane):
+        self.tasks = tasks
+        self.lane = lane
+        self.tasks_done = False
+        self.lane_done = False
+
+    def get(self):
+        """Return ``(work, from_lane)``; ``(None, False)`` when both queues are done."""
+        while not (self.lane_done and self.tasks_done):
+            if not self.lane_done:
+                try:
+                    # Block only when nothing else can come.
+                    work = self.lane.get() if self.tasks_done else self.lane.get_nowait()
+                except queue.Empty:
+                    pass
+                else:
+                    if work is None:
+                        self.lane_done = True
+                        continue
+                    return work, True
+            if not self.tasks_done:
+                try:
+                    work = self.tasks.get(timeout=None if self.lane_done else self.POLL)
+                except queue.Empty:
+                    continue
+                if work is None:
+                    self.tasks_done = True
+                    continue
+                return work, False
+        return None, False
+
+
+def _worker_main(wid: int, root: str, capture: bool, tasks, conn, stop, first=None, lane=None) -> None:
     # conn.send is synchronous, so "start" is delivered before the test runs.
     # That is how a crash gets pinned on the test that caused it.
+    # ``first`` is (work, from_lane): what was left of a crashed worker's file.
     sys.path.insert(0, root)
     ex = Executor(root, capture=capture, worker=f"w{wid}")
+    source = _LaneSource(tasks, lane) if lane is not None else _SharedSource(tasks)
     try:
         while not stop.is_set():
-            work, first = (first, None) if first else (tasks.get(), None)
+            (work, from_lane), first = (first, None) if first else (source.get(), None)
             if work is None:
                 break
+            # Work from the shared queue may still run alongside other resource
+            # tests, so a resource that discovery missed is reported there.
+            ex.resource_check = not from_lane
             if not isinstance(work, list):
                 _run_one(work, ex, conn)
                 continue
             # A whole file, kept on this worker so its module fixtures run once.
-            conn.send(("took", work))  # so a crash can hand on the rest of the file
+            conn.send(("took", (work, from_lane)))  # so a crash can hand on the rest of the file
             for item in work:
                 if stop.is_set():
                     break
@@ -136,53 +201,64 @@ def _run_one(item, ex: Executor, conn) -> None:
 
 
 class _Worker:
-    def __init__(self, wid: int, proc, conn):
+    def __init__(self, wid: int, proc, conn, slot: int):
         self.wid = wid
+        self.slot = slot  # a replacement takes the slot of the worker it replaces
         self.proc = proc
         self.conn = conn
         self.running: str | None = None  # nodeid of the test it is running
         self.batch: list = []  # the last whole file it took, to hand on if it crashes
+        self.batch_from_lane = False
 
 
 def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
     ctx = mp.get_context(_start_method())
     tasks = ctx.Queue()
+    lane = ctx.Queue()  # tests that use a shared resource; only slot 0 reads it
     stop = ctx.Event()
     workers: dict[int, _Worker] = {}
     fed_all = threading.Event()
+    # Held while the feeder ends the queues and while a worker is added, so a
+    # replacement either gets the feeder's end markers or its own, never neither.
+    ending = threading.Lock()
     feed_error: list[BaseException] = []
 
-    def start_worker(first=None) -> None:
+    def start_worker(slot: int, first=None) -> None:
         wid = len(workers)
         reader, writer = ctx.Pipe(duplex=False)
         p = ctx.Process(
             target=_worker_main,
-            args=(wid, opts.root, opts.capture, tasks, writer, stop, first),
+            args=(wid, opts.root, opts.capture, tasks, writer, stop, first, lane if slot == 0 else None),
             name=f"ok-worker-{wid}",
             daemon=True,
         )
         p.start()
         writer.close()
-        workers[wid] = _Worker(wid, p, reader)
-        if fed_all.is_set():
-            tasks.put(None)  # the feeder's sentinels are spoken for
+        with ending:
+            workers[wid] = _Worker(wid, p, reader, slot)
+            if fed_all.is_set():
+                tasks.put(None)  # the feeder's sentinels are spoken for
+                if slot == 0:
+                    lane.put(None)  # in case the worker it replaces already took the lane's
 
     def feed() -> None:
         try:
-            for work in iter_batches(opts.paths, opts.keyword, opts.root):
+            for work, uses_resource in iter_batches(opts.paths, opts.keyword, opts.root):
                 if stop.is_set():
                     break
-                tasks.put(work)
+                (lane if uses_resource else tasks).put(work)
         except BaseException as e:  # noqa: BLE001
             feed_error.append(e)
         finally:
-            for _ in range(len(workers)):
-                tasks.put(None)
-            fed_all.set()
+            with ending:
+                lane.put(None)
+                for _ in range(len(workers)):
+                    tasks.put(None)
+                fed_all.set()
 
     # Start workers before the feeder thread exists, so fork happens single-threaded.
-    for _ in range(opts.workers):
-        start_worker()
+    for slot in range(opts.workers):
+        start_worker(slot)
     feeder = threading.Thread(target=feed, name="ok-feeder", daemon=True)
     feeder.start()
 
@@ -210,7 +286,7 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
                             if on_result(payload):
                                 stop.set()
                         elif kind == "took":
-                            w.batch, w.running = payload, None
+                            (w.batch, w.batch_from_lane), w.running = payload, None
                         elif kind == "done":
                             summary.session_errors += payload
                             del live[w.wid]
@@ -224,7 +300,7 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
                         # Keep the pool at strength so queued tests still run. The
                         # replacement first runs what was left of the crashed batch.
                         rest = _left_over(w)
-                        start_worker(rest)
+                        start_worker(w.slot, (rest, w.batch_from_lane) if rest else None)
                         live[len(workers) - 1] = workers[len(workers) - 1]
     except KeyboardInterrupt:
         stop.set()
@@ -237,6 +313,10 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
             w.proc.join(timeout=5)
             if w.proc.is_alive():
                 w.proc.terminate()
+        # Work left on the queues after -x or Ctrl-C will never be read; don't
+        # let their feeder threads hold up exit trying to write it.
+        tasks.cancel_join_thread()
+        lane.cancel_join_thread()
     if feed_error:
         raise feed_error[0]
 
