@@ -168,6 +168,35 @@ $ ok -k login -x -v     # filter by id, stop at first failure, one line per test
 Exit codes: 0 all passed, 1 failures or errors, 2 interrupted, 4 usage error,
 5 no tests found.
 
+## Running an existing pytest suite
+
+```
+$ ok --pytest-compat              # runs the ini file's testpaths
+$ ok --pytest-compat tests -n 4
+```
+
+`--pytest-compat` is a "good enough" pytest mode, meant for running real
+projects' suites unchanged so ok can be checked and timed against pytest. It
+understands `@pytest.fixture` (scopes, params, autouse, overrides, fixtures
+in classes), `request`, `Test*` classes, the parametrize, skip, skipif,
+xfail, usefixtures, filterwarnings and anyio marks, the common built-in
+fixtures (tmp_path, monkeypatch, capsys, caplog, recwarn, ...), fixtures from
+installed plugins, `filterwarnings` from the ini file, and pytest's default
+import mode. pytest must be installed; ok uses it as a library for
+`pytest.raises`, `approx` and the like. There is no assertion rewriting and no
+hook system beyond `pytest_addoption` and `pytest_make_parametrize_id`.
+
+Checked on four projects' suites (December 2026, 4-core Linux, Python 3.13);
+each test gets the same outcome as under pytest, except 7 Pydantic tests that
+check the text pytest's assertion rewriting produces:
+
+| suite | tests | pytest | pytest -n 4 | ok -n 0 | ok -n 4 |
+|---|---|---|---|---|---|
+| Flask | 494 | 1.6s | 1.4s | 1.2s | 0.5s |
+| httpx | 1,418 | 7.3s | can't (fixed port) | 5.3s | can't (fixed port) |
+| FastAPI | 5,261 | 94s | 34s | 81s | 22s |
+| Pydantic | 17,844 | 87s | can't (ids differ per worker) | 59s | 22s |
+
 ## How it works
 
 ```
