@@ -1,0 +1,128 @@
+# ok compared to pytest
+
+ok is a test runner for Python that keeps the parts of pytest people like
+(plain `assert`, fixtures, `conftest.py`, `parametrize`, `-k`, `-x`) and
+drops the parts that make pytest slow to start and hard to upgrade. It is an
+early prototype; pytest is a mature tool with twenty years of features and a
+large plugin ecosystem. This page says where the two differ, so you can
+decide which one fits a project today.
+
+## How ok is different
+
+**It doesn't collect first.** pytest imports every test file and builds the
+full list of tests before the first one runs. ok walks the tree and parses
+each test file with `ast`, without importing it, and puts each test on a
+queue as soon as it is found. Workers start running tests while discovery is
+still going. On a big suite, the first result shows up in well under a
+second.
+
+**Parallel is built in.** pytest runs in one process unless you add
+pytest-xdist. ok starts worker processes by default (`-n auto`, one per CPU)
+and `-n 0` runs everything in one process. A test that crashes its worker
+(a segfault, `os._exit`) is reported as that test's failure, and a new
+worker picks up the rest.
+
+**Parametrize happens at run time.** pytest expands `parametrize` during
+collection. ok expands it in the worker, when the test runs, so discovery
+never has to import anything.
+
+**Less of everything else.** ok has no hook system, no plugins, no config
+file, no marks (beyond `@ok.resource`), no test classes, and no unittest or
+doctest support. Each pytest feature is a conscious "do we want this?"
+decision (see [ADR 003](adr/003-start-over.md)). The core runner is under
+2,000 lines of Python with no dependencies.
+
+**Some things pytest needs plugins for are built in:**
+
+* soft checks that let a test keep going after a failure, like pytest-check
+  ([Soft checks](../README.md#soft-checks))
+* keeping tests that share a database, instrument or other stateful resource
+  from running at the same time, declared on the fixture
+  ([Shared resources](../README.md#shared-resources))
+* `async def` tests
+
+**Asserts are plain by default.** pytest rewrites every `assert` in test
+files so a failure explains itself. ok leaves asserts alone and shows the
+test's local variables when one fails. `--assert=rewrite` turns on pytest-style
+explanations, cached in `__pycache__` so they cost something only after a
+file is edited ([Failing asserts](../README.md#failing-asserts)).
+
+**It can run your pytest suite.** `ok --pytest-compat` runs existing pytest
+suites unchanged, well enough to check ok's results and timing against
+pytest on real projects. It needs pytest installed and uses it as a library
+for `pytest.raises`, `approx` and the like
+([Running an existing pytest suite](../README.md#running-an-existing-pytest-suite)).
+
+## Feature by feature
+
+| | pytest | ok |
+|---|---|---|
+| Finding tests | Imports every test file and collects all tests, then runs them | Parses files with `ast` without importing them; tests start while discovery continues |
+| Parallel runs | With the pytest-xdist plugin | Built in, on by default (`-n auto`); `-n 0` for one process |
+| A test that crashes the process | Ends the run (xdist restarts the worker) | Reported on that test; a new worker carries on |
+| Asserts | Plain `assert`, rewritten for detailed failure messages | Plain `assert`; failures show local variables, or pytest-style messages with `--assert=rewrite` |
+| Fixtures | `@pytest.fixture`, scopes function, class, module, package, session; `params`, `autouse`, `request` | `@ok.fixture`, scopes function, module, session; `return` or `yield`; no `params`, `autouse` or `request` yet |
+| Session fixtures | Once per run (once per worker with xdist) | Once per worker; once per run if the fixture names a shared resource |
+| Module fixtures with workers | Torn down when the module is done | The file runs on one worker; torn down when the worker ends (for now) |
+| Parametrize | `@pytest.mark.parametrize`, expanded at collection, `pytest.param`, indirect | `@ok.parametrize(names, values, ids=)`, expanded when the test runs |
+| Skipping | `pytest.skip()`, `skip` and `skipif` marks | `ok.skip()` |
+| Expected failures | `xfail` mark | Not yet (understood by `--pytest-compat`) |
+| Expecting an exception | `pytest.raises` | Not yet as a hard assert; `check.raises` as a soft check |
+| Soft checks | pytest-check plugin | Built in: `check.equal(...)`, `with check:` |
+| Tests sharing a stateful resource | xdist's `--dist loadgroup` with `xdist_group` marks | `@ok.fixture(resource="db")` or `@ok.resource("db")`; those tests run one at a time, the rest in parallel |
+| `async def` tests | With a plugin (pytest-asyncio, anyio) | Built in |
+| Test classes | Yes | Not yet (understood by `--pytest-compat`) |
+| Marks and `-m` | Custom marks, select with `-m` | No marks besides `@ok.resource` |
+| Selecting by name | `-k` with `and` / `or` / `not` expressions | `-k` matches text in the test id |
+| Built-in fixtures | `tmp_path`, `monkeypatch`, `capsys`, `caplog`, `recwarn` and more | `tmp_path`, `check` |
+| Output capture | File-descriptor level by default; `-s` turns it off | Python-level `stdout`/`stderr`; `-s` turns it off |
+| Configuration | `pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg` | None; options on the command line |
+| Plugins and hooks | Hundreds of hooks, large plugin ecosystem | None yet; a few chosen hooks are planned |
+| unittest and doctest | Runs both | No |
+| Command line options | Many (`--lf`, `--pdb`, `--tb`, `-m`, `--durations`, ...) | `-n`, `-k`, `-x`, `-s`, `-v`, `--assert`, `--pytest-compat` |
+| Dependencies | pluggy, iniconfig, packaging, pygments | None (`--pytest-compat` needs pytest) |
+| Platforms | Linux, macOS, Windows | Workers use fork on Linux, forkserver on macOS, spawn on Windows; only timed on Linux so far |
+| Maturity | Stable, widely used | Early prototype |
+
+## Speed
+
+All timings are wall time on a 4-core Linux container with Python 3.13,
+pytest 9.2 and pytest-xdist, December 2026. Nothing has been timed on macOS
+or Windows yet.
+
+3,000 trivial tests (`def test_n(): pass`) in 300 files, best of 3:
+
+| | wall time |
+|---|---|
+| `ok -n 0` | 0.13s |
+| `ok -n 4` | 0.25s |
+| `pytest` | 1.46s |
+| `pytest -n 4` | 2.19s |
+
+With tests this small, starting workers costs more than it saves, for both
+tools. That is the one speed target ok doesn't meet yet: parallel runs of
+very fast tests.
+
+Real projects' suites, run with `ok --pytest-compat` (each test gets the
+same outcome as under pytest; mean of 2 or 3 runs):
+
+| suite | tests | pytest | pytest -n 4 | ok -n 0 | ok -n 4 |
+|---|---|---|---|---|---|
+| Flask | 494 | 1.6s | 1.4s | 1.2s | 0.5s |
+| httpx | 1,418 | 7.3s | can't (fixed port) | 5.3s | can't (fixed port) |
+| FastAPI | 5,261 | 94s | 34s | 81s | 22s |
+| Pydantic | 17,844 | 87s | can't (ids differ per worker) | 59s | 22s |
+
+On these suites most of the time is the tests themselves, so the gap is
+smaller than on trivial tests. ok's first result came 0.2 to 0.7 seconds
+after starting; `pytest --collect-only` alone took 0.4 to 4.9 seconds.
+
+## When to use which
+
+Use pytest when you rely on its plugins, hooks, marks, test classes,
+unittest or doctest support, or need a tool that is stable today.
+
+Try ok when start-up time and parallel runs matter, your tests are plain
+functions with fixtures, and you'd like soft checks and shared-resource
+handling without plugins. `ok --pytest-compat` is an easy way to see how an
+existing suite does under ok without changing it.
