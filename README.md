@@ -56,8 +56,53 @@ def test_later():
   one worker, so the fixture runs once per module. Files without one are
   still split across workers. `session` fixtures run once per worker process.
 * Fixtures can use parametrized values by name (see `examples/demo/sub`).
-* Built-in fixture: `tmp_path`.
+* Built-in fixtures: `tmp_path`, `check`.
 * Failing asserts show the test's local variables (no assertion rewriting).
+
+### Soft checks
+
+An `assert` stops the test. A check records the failure and lets the test
+keep going, so one run shows everything that's wrong:
+
+```python
+from ok import check
+
+
+def test_user(user):
+    assert user is not None          # stop here if there's no user
+    check.equal(user.name, "Ada")
+    check.is_in("admin", user.roles, "needs admin")
+    with check:
+        assert user.age > 18         # any exception in the block is recorded
+    with check.raises(PermissionError):
+        user.delete_account()
+```
+
+```
+_____ FAILED test_users.py::test_user
+check failed: 'Bob' == 'Ada'
+  test_users.py:6 in test_user -> check.equal(user.name, "Ada")
+check failed: AssertionError
+  test_users.py:9 in test_user -> assert user.age > 18         # any exception in the block is recorded
+      user = <User Bob>
+2 failed checks
+```
+
+* Helpers return `True`/`False`: `equal`, `not_equal`, `is_`, `is_not`,
+  `is_true`, `is_false`, `is_none`, `is_not_none`, `is_in`, `is_not_in`,
+  `is_instance`, `is_not_instance`, `almost_equal`, `not_almost_equal`,
+  `greater`, `greater_equal`, `less`, `less_equal`, `between`. Each takes an
+  optional message as its last argument.
+* `with check("why"):` adds a message to a block. `check.raises(...)` gives
+  back an object whose `.value` is the exception. `check.fail(msg)` records a
+  failure, `check.any_failures()` says whether one happened yet, and
+  `@check.func` turns a helper that uses `assert` into a soft check.
+* Checks count from fixture setup through teardown, and from threads the test
+  starts. `ok.skip()`, `KeyboardInterrupt` and `SystemExit` pass straight
+  through a check block. A test with a failed check fails even if it later
+  calls `ok.skip()`.
+* The first 20 failed checks of a test are shown in full; the rest are counted.
+  All of them are on the result, including results from worker processes.
 
 ## Running
 
@@ -123,7 +168,7 @@ fair fight, but it shows the effect of not collecting first.
 
 * Run-time parametrization driven by fixtures (a fixture deciding how many
   cases a test has).
-* Test classes, marks, `raises`, assertion rewriting.
+* Test classes, marks, `raises` (there is `check.raises`), assertion rewriting.
 * Starting tests in the main process while workers spin up.
 * Tearing down a module fixture when its module is done, not when the worker
   ends.
