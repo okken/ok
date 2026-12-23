@@ -15,6 +15,9 @@ What's different:
   default; `-n 0` runs in one process).
 * **Small.** The whole runner is a few hundred lines with no dependencies.
 
+See [ok compared to pytest](docs/ok-vs-pytest.md) for a feature-by-feature
+table and timings.
+
 ## Install (from a checkout)
 
 ```
