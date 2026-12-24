@@ -409,17 +409,20 @@ Running tests, fixtures and imports stay in Python.
 
 ## Rough numbers
 
+<!-- bench:table:start -->
 3,000 tests in 300 files (30 directories with the same ten file names), on a
-4-core Linux container, Python 3.13, pytest 9.2 with `--import-mode=importlib`
-(needed for duplicate file names) and pytest-xdist, December 23 2026. Median
-of 3 runs; "first test starts" is from launch until the first test's body runs.
+4-core Linux, Python 3.13.18, pytest 9.2.0, pytest-xdist 3.9.0, pytest run with
+`--import-mode=importlib` (needed for duplicate file names), December 24 2026.
+Median of 3 runs; "first test starts" is from launch until the first
+test's body runs. Made by `python bench/bench.py table --write`.
 
 | | wall, trivial tests | first test starts | wall, 2ms tests |
 |---|---|---|---|
-| `ok -n 0` | 0.14s | 39ms | 6.6s |
-| `ok -n 4` | 0.22s | 47ms | 1.7s |
-| `pytest` | 1.24s | 440ms | 8.0s |
-| `pytest -n 4` (xdist) | 1.55s | 680ms | 2.8s |
+| `ok -n 0` | 243ms | 75ms | 7.05s |
+| `ok -n 4` | 253ms | 62ms | 1.88s |
+| `pytest` | 1.65s | 578ms | 9.20s |
+| `pytest -n 4` | 2.31s | 930ms | 3.64s |
+<!-- bench:table:end -->
 
 With trivial tests, starting workers costs more than it saves, for both
 tools. pytest does a lot more (plugins, hooks, assertion rewriting by
@@ -444,3 +447,27 @@ ok tests itself:
 ```
 $ ok tests
 ```
+
+### Speed checks
+
+`bench/bench.py` builds sample suites in a temporary directory and times ok
+from this checkout against pytest, and against ok at any git ref. It needs
+only Python; install `pytest` and `pytest-xdist` to get the pytest columns.
+
+```
+$ python bench/bench.py check                       # fail if ok is slower than pytest
+$ python bench/bench.py check --against HEAD~3       # ...or more than 10% slower than 3 commits ago
+$ python bench/bench.py check --against v0.2.0 --max-slowdown 5
+$ python bench/bench.py table --write               # refresh the "Rough numbers" table above
+```
+
+`check` runs four suites (one test, 3,000 trivial tests, 1,200 fixture
+tests, 400 tests that each wait 10ms) and takes about 2 minutes with
+`--against`. Both copies of ok run on the same machine in the same run, with
+runs interleaved, so the comparison holds up on a busy laptop. Differences
+under 10ms are ignored. `--suites startup,trivial --runs 3` makes it quicker.
+`table` takes a few minutes, mostly pytest on the 2ms tests.
+
+`--against` takes any branch, tag or commit whose `src/ok` is this restarted
+ok (not the older pytest fork on `main` today). `--json FILE` saves the
+medians, for keeping a record.
