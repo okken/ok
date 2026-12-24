@@ -94,6 +94,14 @@ def _fixtures(root: str, flavor: str) -> None:
         _write(os.path.join(root, f"test_fix_{i:02}.py"), "\n".join(out))
 
 
+_SPIN = """import time
+
+def _spin():
+    end = time.perf_counter() + {seconds!r}
+    while time.perf_counter() < end:
+        pass
+"""
+
 SUITES = {
     # name: (description, builder(root, flavor))
     "startup": ("1 trivial test", lambda r, f: _write(os.path.join(r, "test_one.py"), "def test_one():\n    pass\n")),
@@ -102,6 +110,10 @@ SUITES = {
     "waiting": (
         "400 tests that each wait 10ms, 40 files",
         lambda r, f: _spread(r, 4, 10, "time.sleep(0.01)", header="import time\n"),
+    ),
+    "work20": (
+        "3,000 tests that each do 20µs of work, 300 files",
+        lambda r, f: _spread(r, 30, 10, "_spin()", header=_SPIN.format(seconds=20e-6)),
     ),
     "slow2ms": (
         "3,000 tests that each take 2ms, 300 files",
@@ -279,6 +291,34 @@ def compare(results: dict, pairs: list[tuple[str, str]], max_slowdown: float, fl
     return problems
 
 
+#: Target 4 from the speed targets: workers may cost a small fixed start-up,
+#: must win once tests do real work, and keep waiting tests fast.
+WORKER_START_ALLOWANCE = 0.040  # seconds, on suites whose tests do no work
+WAITING_BUDGET = 1.15  # seconds for the waiting suite on 4 workers
+
+
+def target4(results: dict, workers: int) -> list[str]:
+    """Problems with target 4, for this checkout's ok (``ok -n 0`` against ``ok -n <workers>``)."""
+    serial, parallel = "ok -n 0", f"ok -n {workers}"
+    problems = []
+    for suite in ("startup", "trivial"):
+        per = results.get(suite, {})
+        if serial in per and parallel in per:
+            a, b = per[parallel]["wall"], per[serial]["wall"]
+            if a - b > WORKER_START_ALLOWANCE:
+                problems.append(f"{suite}: `{parallel}` took {fmt_s(a)}, {fmt_s(a - b)} more than `{serial}` "
+                                f"({fmt_s(b)}), target 4 allows {fmt_s(WORKER_START_ALLOWANCE)}")
+    per = results.get("work20", {})
+    if serial in per and parallel in per and per[parallel]["wall"] >= per[serial]["wall"]:
+        problems.append(f"work20: `{parallel}` took {fmt_s(per[parallel]['wall'])}, not faster than "
+                        f"`{serial}` ({fmt_s(per[serial]['wall'])}), as target 4 asks")
+    per = results.get("waiting", {})
+    if workers == 4 and parallel in per and per[parallel]["wall"] > WAITING_BUDGET:
+        problems.append(f"waiting: `{parallel}` took {fmt_s(per[parallel]['wall'])}, target 4 allows "
+                        f"{fmt_s(WAITING_BUDGET)}")
+    return problems
+
+
 def check_table(results: dict, labels: list[str]) -> str:
     head = "| suite | " + " | ".join(f"`{l}`" for l in labels) + " |"
     rows = [head, "|---" * (len(labels) + 1) + "|"]
@@ -301,9 +341,10 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--against", metavar="REF", help="also time ok at this git ref (a branch, tag or commit)")
     c.add_argument("--max-slowdown", type=float, default=10.0, metavar="PCT",
                    help="allowed slowdown against --against, in percent (default: 10)")
-    c.add_argument("--suites", default="startup,trivial,fixtures,waiting",
+    c.add_argument("--suites", default="startup,trivial,fixtures,waiting,work20",
                    help=f"comma-separated, from: {', '.join(SUITES)} (default: %(default)s)")
     c.add_argument("--no-pytest", action="store_true", help="skip the comparison with pytest")
+    c.add_argument("--no-targets", action="store_true", help="skip the target 4 rules (workers against none)")
     c.add_argument("--confirm", type=int, default=1, metavar="N",
                    help="before failing, time the failing suites again with twice the runs, up to N times; "
                    "fail only if they still fail (default: 1)")
@@ -361,6 +402,8 @@ def main(argv: list[str] | None = None) -> int:
                 found += compare(res, pairs, args.max_slowdown, 0.010, f", limit {args.max_slowdown:g}%")
             pairs = [("ok -n 0", "pytest"), (f"ok -n {args.workers}", f"pytest -n {args.workers}")]
             found += compare(res, pairs, 0.0, 0.0, "")
+            if not args.no_targets:
+                found += target4(res, args.workers)
             return found
 
         report = [check_table(results, labels)]
