@@ -1599,9 +1599,14 @@ class CompatExecutor(Executor):
                 "run": m.kwargs.get("run", True),
                 "strict": m.kwargs.get("strict", self._strict_xfail),
             }
+        spec = _attr(node.function, "__ok_xfail__")  # ok's own @ok.xfail keeps ok's strict rules
+        if spec is not None:
+            return {"reason": spec.reason, "raises": spec.raises, "run": True, "strict": True, "ok": True}
         return None
 
     def _apply_xfail(self, xfail, outcome, longrepr, exc):
+        if outcome == ERROR and xfail.get("ok"):
+            return outcome, longrepr  # @ok.xfail doesn't hide setup errors
         if outcome == PASSED:
             if xfail["strict"]:
                 return FAILED, f"[XPASS(strict)] {xfail['reason']}"
