@@ -106,3 +106,31 @@ def test_target4_allows_a_small_start_up_cost_and_wants_a_win_on_real_work():
            "work20": res(0.230, 0.240), "waiting": res(4.1, 1.30)}
     problems = bench.target4(bad, 4)
     assert [p.split(":")[0] for p in problems] == ["startup", "work20", "waiting"]
+
+
+CRASH = os.path.join(os.path.dirname(BENCH), "crash_stress.py")
+
+
+def test_crash_stress_runs():
+    proc = subprocess.run([sys.executable, CRASH, "--runs", "1", "-n", "2"],
+                          capture_output=True, text=True, timeout=120)
+    # Timing can't be judged while other tests run alongside; only that it runs and counts.
+    assert "runs met target 6" in proc.stdout, proc.stdout + proc.stderr
+
+
+def test_crash_stress_names_what_went_wrong():
+    sys.path.insert(0, os.path.dirname(CRASH))
+    try:
+        import crash_stress as cs
+    finally:
+        sys.path.remove(os.path.dirname(CRASH))
+    good = ("_____ ERROR test_mod.py::test_exit\n[crash] worker 1 died (exit code 3) while running this test\n"
+            "_____ ERROR test_fast.py::test_segfault\n[crash] worker 2 died (exit code -11) while running this test\n"
+            "2 error, 680 passed in 0.39s\n")
+    assert cs.problems(0.4, 1, good, 680, 0.9) == []
+    assert cs.problems(31.0, -1, "", 680, 0.9) == ["stalled"]
+    late = cs.problems(1.2, 1, good, 680, 0.9)
+    assert late == ["took 1.20s, over 0.90s"]
+    lost = good.replace("test_fast.py::test_segfault", "somewhere").replace("680 passed", "679 passed")
+    assert cs.problems(0.4, 1, lost, 680, 0.9) == [
+        "test_fast.py::test_segfault not reported as a crash", "679 passed, expected 680"]
