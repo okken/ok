@@ -129,11 +129,19 @@ class Executor:
             if missed:
                 yield self._result(item.nodeid, item, ERROR, start, longrepr=_missed_resource(missed))
                 return
-        for case_id, given in _cases(func):
+        test_xfail = getattr(func, "__ok_xfail__", None)
+        for case_id, given, case_xfails in _cases(func):
             nodeid = item.nodeid + (f"[{case_id}]" if case_id else "")
-            yield self._call(item, nodeid, func, argnames, available, given)
+            if len(case_xfails) > 1:
+                yield self._result(nodeid, item, ERROR, time.perf_counter(), longrepr=(
+                    "[setup] this case gets an xfail mark from more than one ok.param "
+                    "(stacked parametrize); keep one"
+                ))
+                continue
+            xf = case_xfails[0] if case_xfails else test_xfail
+            yield self._call(item, nodeid, func, argnames, available, given, xf)
 
-    def _call(self, item, nodeid, func, argnames, available, given) -> dict:
+    def _call(self, item, nodeid, func, argnames, available, given, xf=None) -> dict:
         start = time.perf_counter()
         out = io.StringIO()
         outcome, longrepr = PASSED, ""
@@ -176,7 +184,6 @@ class Executor:
                 outcome = FAILED
             text = checks.format_failures(failed_checks)
             longrepr = f"{text}\n{longrepr}" if longrepr else text
-        xf = getattr(func, "__ok_xfail__", None)
         if xf is not None:
             outcome, longrepr = _apply_xfail(xf, outcome, longrepr, call_exc)
         return self._result(
@@ -228,7 +235,7 @@ def _exc_names(raises) -> str:
 def _resources_used(func, argnames: list[str], available: dict[str, FixtureDef]) -> dict[str, str]:
     """Resource name -> where it comes from, for a test and the fixtures it reaches."""
     found = {r: "@ok.resource on the test" for r in getattr(func, "__ok_resources__", ())}
-    params = {n for names, _, _ in getattr(func, "__ok_params__", ()) for n in names}
+    params = {n for layer in getattr(func, "__ok_params__", ()) for n in layer[0]}
     seen: set[str] = set()
     todo = [n for n in argnames if n not in params]
     while todo:
@@ -255,23 +262,29 @@ def _missed_resource(found: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
-def _cases(func) -> Iterator[tuple[str, dict[str, Any]]]:
+def _cases(func) -> Iterator[tuple[str, dict[str, Any], list]]:
+    """(case id, parameter values, active xfail specs from ok.param) per case."""
     layers = getattr(func, "__ok_params__", None)
     if not layers:
-        yield "", {}
+        yield "", {}, []
         return
     per_layer = []
-    for names, rows, ids in layers:
+    for names, rows, ids, extras in layers:
         options = []
-        for i, row in enumerate(rows):
-            label = ids[i] if ids and i < len(ids) else "-".join(_id_for(v, i) for v in row)
-            options.append((label, dict(zip(names, row))))
+        for i, (row, (own_id, xf)) in enumerate(zip(rows, extras)):
+            if own_id is not None:
+                label = own_id
+            elif ids and i < len(ids):
+                label = ids[i]
+            else:
+                label = "-".join(_id_for(v, i) for v in row)
+            options.append((label, dict(zip(names, row)), xf))
         per_layer.append(options)
     for combo in itertools.product(*per_layer):
         given: dict[str, Any] = {}
-        for _, values in combo:
+        for _, values, _ in combo:
             given.update(values)
-        yield "-".join(label for label, _ in combo), given
+        yield "-".join(label for label, _, _ in combo), given, [xf for _, _, xf in combo if xf is not None]
 
 
 def _id_for(value: Any, index: int) -> str:

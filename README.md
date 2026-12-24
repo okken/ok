@@ -64,6 +64,8 @@ def test_rounding():
   `module` fixture (defined in the file or a `conftest.py` above it) runs on
   one worker, so the fixture runs once per module. Files without one are
   still split across workers. `session` fixtures run once per worker process.
+* Wrap a value in `ok.param(..., id="name")` to name that case, or mark it
+  with `xfail=`; see [Expected failures](#expected-failures).
 * Fixtures can use parametrized values by name (see `examples/demo/sub`).
 * Tests that share something with state can be kept from running at the same
   time; see [Shared resources](#shared-resources).
@@ -164,6 +166,15 @@ def test_parse_empty():
 @ok.xfail("timezone bug", condition=sys.platform == "win32")
 def test_local_time():
     ...
+
+
+@ok.parametrize("text, words", [
+    ("a b", 2),
+    ok.param("a  b", 2, xfail="double spaces, issue 14"),
+    ok.param("", 0, id="empty", xfail=ok.xfail("issue 15", raises=IndexError)),
+])
+def test_count_words(text, words):
+    assert count_words(text) == words
 ```
 
 * It is strict: a test that passes is a failure (`[XPASS(strict)]`), so a
@@ -174,7 +185,10 @@ def test_local_time():
 * Failed soft checks count as the test failing, so they are the expected
   failure too (but not when `raises=` is given and nothing was raised).
 * Errors in fixture setup or teardown stay errors, and `ok.skip()` still
-  skips. One mark per test; on a parametrized test it covers every case.
+  skips. One `@ok.xfail` per test; on a parametrized test it covers every case.
+* `ok.param(*values, id=, xfail=)` gives one parametrized case its own id or
+  mark. `xfail=` takes a reason, or `ok.xfail(...)` for `raises=` and
+  `condition=`. A case's own mark replaces the test's mark for that case.
 * There's no `run=False` (use `ok.skip()`), no string conditions and no
   `strict=False`. `pytest.mark.xfail` under `--pytest-compat` keeps pytest's
   own rules, non-strict unless the suite sets `xfail_strict`.
