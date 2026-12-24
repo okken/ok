@@ -66,13 +66,54 @@ def test_rounding():
   still split across workers. `session` fixtures run once per worker process.
 * Wrap a value in `ok.param(..., id="name")` to name that case, or mark it
   with `xfail=`; see [Expected failures](#expected-failures).
-* Fixtures can use parametrized values by name (see `examples/demo/sub`).
+* Fixtures can use parametrized values by name (see `examples/demo/sub`),
+  and can be parametrized themselves; see
+  [Parametrized fixtures](#parametrized-fixtures).
 * Tests that share something with state can be kept from running at the same
   time; see [Shared resources](#shared-resources).
 * Built-in fixtures: `tmp_path`, `check`.
 * A test that is known to fail can say so; see [Expected failures](#expected-failures).
 * Failing asserts show the test's local variables, or explain themselves with
   `--assert=rewrite`; see [Failing asserts](#failing-asserts).
+
+### Parametrized fixtures
+
+`@ok.parametrize` works on a fixture the same way it works on a test. The
+fixture gets the value as an argument, and every test that uses the fixture,
+directly or through another fixture, runs once per value:
+
+```python
+@ok.fixture(scope="module")
+@ok.parametrize("dialect", ["sqlite", "postgres"])
+def db(dialect):
+    conn = connect(dialect)
+    yield conn
+    conn.close()
+
+
+@ok.parametrize("rows", [1, 100])
+def test_save(db, rows):
+    ...
+```
+
+That runs `test_save[sqlite-1]`, `test_save[sqlite-100]`,
+`test_save[postgres-1]` and `test_save[postgres-100]`. There is no
+`params=` or `request.param`.
+
+* The decorators can go in either order. `ids=`, `ok.param(..., id=)` and
+  `ok.param(..., xfail=)` work as they do on tests.
+* Params from the test and from its fixtures combine as a cross product.
+  Fixture values come first in the case id and change slowest, so the cases
+  for one value run together.
+* A `module` or `session` fixture is set up once per value, not once per
+  test, and so is a scoped fixture that depends on it. As with other module
+  fixtures, each instance is torn down when the worker ends.
+* A fixture's params belong to that fixture. Two fixtures can use the same
+  name with different values; the test gets every combination.
+* A test that parametrizes the same name itself picks the values:
+  `@ok.parametrize("dialect", ["sqlite"])` on a test runs it with only the
+  sqlite `db`. A test param named like the fixture itself (`"db"`) replaces
+  the fixture, as before.
 
 ### Failing asserts
 

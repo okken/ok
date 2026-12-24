@@ -41,6 +41,12 @@ decision (see [ADR 003](adr/003-start-over.md)). The core runner is under
   ([Shared resources](../README.md#shared-resources))
 * `async def` tests
 
+**Fixtures are parametrized like tests.** pytest has two APIs: the
+`parametrize` mark for tests, and `params=` plus `request.param` for
+fixtures. In ok, `@ok.parametrize` goes on either one, and a fixture gets
+its value as an argument
+([Parametrized fixtures](../README.md#parametrized-fixtures)).
+
 **Asserts are plain by default.** pytest rewrites every `assert` in test
 files so a failure explains itself. ok leaves asserts alone and shows the
 test's local variables when one fails. `--assert=rewrite` turns on pytest-style
@@ -61,7 +67,8 @@ for `pytest.raises`, `approx` and the like
 | Parallel runs | With the pytest-xdist plugin | Built in, on by default (`-n auto`); `-n 0` for one process |
 | A test that crashes the process | Ends the run (xdist restarts the worker) | Reported on that test; a new worker carries on |
 | Asserts | Plain `assert`, rewritten for detailed failure messages | Plain `assert`; failures show local variables, or pytest-style messages with `--assert=rewrite` |
-| Fixtures | `@pytest.fixture`, scopes function, class, module, package, session; `params`, `autouse`, `request` | `@ok.fixture`, scopes function, module, session; `return` or `yield`; no `params`, `autouse` or `request` yet |
+| Fixtures | `@pytest.fixture`, scopes function, class, module, package, session; `params`, `autouse`, `request` | `@ok.fixture`, scopes function, module, session; `return` or `yield`; no `autouse` or `request` yet |
+| Parametrized fixtures | `@pytest.fixture(params=[...])`, read with `request.param`; a different API from test parametrize | `@ok.parametrize` on the fixture, the same as on a test; the value arrives as an argument |
 | Session fixtures | Once per run (once per worker with xdist) | Once per worker; once per run if the fixture names a shared resource |
 | Module fixtures with workers | Torn down when the module is done | The file runs on one worker; torn down when the worker ends (for now) |
 | Parametrize | `@pytest.mark.parametrize`, expanded at collection, `pytest.param`, indirect | `@ok.parametrize(names, values, ids=)` and `ok.param(*values, id=, xfail=)`, expanded when the test runs; no indirect |

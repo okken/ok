@@ -22,11 +22,20 @@ class FixtureDef:
         self.scope = spec.scope
         self.origin = origin
         self.resources = spec.resources
+        parameters = inspect.signature(func).parameters.values()
+        # @ok.parametrize on the fixture: layers like a test's, values given by name.
+        self.params = list(getattr(func, "__ok_params__", None) or ())
+        self.param_names = {n for layer in self.params for n in layer[0]}
         self.argnames = [
             p.name
-            for p in inspect.signature(func).parameters.values()
+            for p in parameters
             if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) and p.default is p.empty
         ]
+        # Arguments that come from other fixtures (not this fixture's own params).
+        self.fixture_args = [a for a in self.argnames if a not in self.param_names]
+        accepted = {p.name for p in parameters if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)}
+        takes_kwargs = any(p.kind == p.VAR_KEYWORD for p in parameters)
+        self.bad_params = sorted(self.param_names - accepted) if not takes_kwargs else []
 
     def __repr__(self) -> str:
         return f"<fixture {self.name} scope={self.scope} from {self.origin}>"
@@ -100,16 +109,72 @@ class FixtureManager:
     def __init__(self) -> None:
         self._cache: dict[tuple, _Active] = {}
         self._teardown: dict[str, list[_Active]] = {s: [] for s in SCOPES}
+        self._closures: dict[tuple[int, int], tuple[list[FixtureDef], set[str]]] = {}
+        self._fparams: dict[str, dict[str, Any]] = {}
+        self._given: dict[str, Any] = {}
 
     def resolve(
-        self, argnames: list[str], available: dict[str, FixtureDef], module_key: str, given: dict[str, Any]
+        self,
+        argnames: list[str],
+        available: dict[str, FixtureDef],
+        module_key: str,
+        given: dict[str, Any],
+        fparams: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """Set up what a test asks for. ``given`` holds parametrized values."""
+        """Set up what a test asks for.
+
+        ``given`` holds the test's parametrized values; ``fparams`` maps a
+        fixture name to the values of its own ``@ok.parametrize`` for this case.
+        """
         function_cache: dict[str, Any] = dict(given)
+        self._fparams = fparams or {}
+        self._given = given
         return {
             name: self._get(name, available, module_key, function_cache, stack=(), requester_scope="function")
             for name in argnames
         }
+
+    def _param_value(self, fdef: FixtureDef, arg: str, function_cache: dict[str, Any]) -> Any:
+        own = self._fparams.get(fdef.name, {})
+        if arg in own:
+            return own[arg]
+        if arg in function_cache:  # the test's own parametrize gives this name, replacing the fixture's list
+            return function_cache[arg]
+        raise FixtureError(f"fixture {fdef.name!r}: no value for parametrized argument {arg!r}")
+
+    def _param_key(self, fdef: FixtureDef, available, function_cache) -> tuple:
+        """Which parametrized values a scoped fixture was set up with, so each value gets its own instance."""
+        ckey = (id(fdef), id(available))
+        found = self._closures.get(ckey)
+        if found is None:
+            closure, seen, todo = [], set(), list(fdef.fixture_args)
+            reached = set(fdef.fixture_args)
+            if fdef.params:
+                closure.append(fdef)
+            while todo:
+                n = todo.pop()
+                d = available.get(n)
+                if n in seen or d is None:
+                    continue
+                seen.add(n)
+                if d.params:
+                    closure.append(d)
+                reached.update(d.fixture_args)
+                todo.extend(d.fixture_args)
+            found = self._closures[ckey] = (closure, reached)
+        closure, reached = found
+        if not closure and (not self._given or reached.isdisjoint(self._given)):
+            return ()  # the usual case: nothing parametrized behind this fixture
+        key = tuple(
+            (d.name, tuple(_value_key(self._param_value(d, n, function_cache)) for n in sorted(d.param_names)))
+            for d in closure
+            # Skip fixtures this case doesn't set up: replaced by a test param of the same
+            # name, or reached only through one that is.
+            if d.name not in self._given and (d.name in self._fparams or d.param_names <= self._given.keys())
+        )
+        # A test param that replaces a fixture this one depends on, or that it takes by name.
+        replaced = sorted(n for n in self._given if n in reached)
+        return key + tuple((n, _value_key(self._given[n])) for n in replaced)
 
     def _get(self, name, available, module_key, function_cache, stack, requester_scope):
         if name in function_cache:
@@ -126,17 +191,19 @@ class FixtureManager:
             )
 
         key = None
-        if fdef.scope == "session":
-            key = (id(fdef.func),)
-        elif fdef.scope == "module":
-            key = (id(fdef.func), module_key)
-        if key is not None and key in self._cache:
-            return self._cache[key].value
+        if fdef.scope != "function":
+            pkey = self._param_key(fdef, available, function_cache)
+            key = (id(fdef.func), pkey) if fdef.scope == "session" else (id(fdef.func), module_key, pkey)
+            if key in self._cache:
+                return self._cache[key].value
 
         kwargs = {
             arg: self._get(arg, available, module_key, function_cache, stack + (name,), fdef.scope)
-            for arg in fdef.argnames
+            for arg in fdef.fixture_args
         }
+        if fdef.param_names:
+            for arg in fdef.param_names:
+                kwargs[arg] = self._param_value(fdef, arg, function_cache)
         active = _start(fdef, kwargs)
         self._teardown[fdef.scope].append(active)
         if key is not None:
@@ -170,6 +237,15 @@ class FixtureManager:
         for scope in reversed(SCOPES):
             errors += self.finish(scope)
         return errors
+
+
+def _value_key(value: Any) -> Any:
+    """A cache key for a parametrized value: the value if hashable, else its identity."""
+    try:
+        hash(value)
+    except TypeError:
+        return ("id", id(value))
+    return (type(value), value)
 
 
 def _start(fdef: FixtureDef, kwargs: dict[str, Any]) -> _Active:
