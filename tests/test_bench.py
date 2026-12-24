@@ -89,3 +89,19 @@ def test_check_fails_when_the_retiming_agrees():
     code, calls = _fake_check([(0.5, 0.4), (0.5, 0.4)])
     assert code == 1
     assert len(calls) == 2
+
+
+def test_target4_allows_a_small_start_up_cost_and_wants_a_win_on_real_work():
+    bench = _bench_module()
+
+    def res(serial, parallel):
+        return {"ok -n 0": {"wall": serial, "first": None}, "ok -n 4": {"wall": parallel, "first": None}}
+
+    ok_results = {"startup": res(0.050, 0.062), "trivial": res(0.160, 0.170),
+                  "work20": res(0.230, 0.160), "waiting": res(4.1, 1.10)}
+    assert bench.target4(ok_results, 4) == []
+
+    bad = {"startup": res(0.050, 0.070), "trivial": res(0.160, 0.170),
+           "work20": res(0.230, 0.240), "waiting": res(4.1, 1.30)}
+    problems = bench.target4(bad, 4)
+    assert [p.split(":")[0] for p in problems] == ["startup", "work20", "waiting"]
