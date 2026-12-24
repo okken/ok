@@ -358,3 +358,54 @@ def test_many_fast_tests_on_workers_all_report(tmp_path):
     code, out = run_ok(tmp_path, "-n3")
     assert code == 0, out
     assert "400 passed" in out
+
+
+def test_messages_bigger_than_a_pipe_full_still_reach_workers():
+    # The main process never blocks on the task pipe; what it can't take waits
+    # until the pipe has room. Read everything back in one process, flushing
+    # as a worker's reads make room.
+    import os
+
+    from ok.runner import _PipeQueue
+
+    if os.name == "nt":
+        ok.skip("forked workers are Linux and macOS only")
+    q = _PipeQueue(shared=True)
+    sent = [("x" * 5000, i) for i in range(100)]  # ~500KB, many pipe-fulls
+    for obj in sent:
+        q.put(obj)
+    assert q.out  # some had to wait
+    got = []
+    while len(got) < len(sent):
+        q.flush()
+        got.append(q.get(timeout=1))
+    assert got == sent
+    assert not q.flush()
+    q.put(None)
+    assert q.get(timeout=1) is None
+    try:
+        q.get(timeout=0.01)
+    except q.Empty:
+        pass
+    else:
+        raise AssertionError("expected an empty queue")
+
+
+def test_multiprocessing_workers_still_work_when_asked_for(tmp_path):
+    # Windows always uses them; OK_WORKERS=multiprocessing picks them elsewhere.
+    write(tmp_path, {
+        "conftest.py": """
+            import ok
+
+            @ok.fixture(resource="db")
+            def db():
+                return 1
+        """,
+        "test_a.py": "import os\n\ndef test_crash():\n    os._exit(3)\n"
+                     + "".join(f"\ndef test_db_{i}(db): pass\n" for i in range(5))
+                     + "".join(f"\ndef test_{i}(): pass\n" for i in range(50)),
+    })
+    code, out = run_ok(tmp_path, "-n2", env={"OK_WORKERS": "multiprocessing"})
+    assert code == 1, out
+    assert "died (exit code 3)" in out
+    assert "55 passed" in out
