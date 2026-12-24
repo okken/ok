@@ -1,12 +1,15 @@
 """Stream test items from discovery into workers and stream results back.
 
-    main process                         worker processes (N)
-    ------------                         --------------------
-    feeder thread: walk + parse  --->  tasks queue  --->  import, fixtures, run
-    main thread:   report        <---  one pipe per worker <---
+    main process (one thread)                worker processes (N)
+    -------------------------                --------------------
+    discovery, a step at a time  --->  tasks queue  --->  import, fixtures, run
+    read results, report         <---  one pipe per worker <---
 
-There is no collection phase. The feeder thread puts each test on the queue
-as soon as it is found, and workers start on the first one right away.
+There is no collection phase. The main loop alternates between a step of
+discovery (see ``_Feeder``) and reading whatever results have arrived, so each
+test is queued soon after it is found and workers start on the first one
+right away. Fast tests are queued in small groups; workers write every result
+to their pipe as soon as it exists (see ``_Sender`` and ``_Inbox``).
 ``-n 0`` runs everything in this process, in discovery order.
 
 Tests that use a shared resource (a fixture declared with ``resource=``, or
@@ -24,10 +27,14 @@ from __future__ import annotations
 import multiprocessing as mp
 import multiprocessing.connection
 import os
+import pickle
 import queue
+import selectors
+import struct
 import sys
 import threading
 import time
+from multiprocessing.sharedctypes import RawArray
 
 from ok.discover import iter_batches, iter_items
 from ok.execute import ERROR, FAILED, Executor
@@ -192,13 +199,137 @@ class _LaneSource:
         return None, False
 
 
+#: Bytes kept for the id of the test a worker is running.
+RUNNING_SIZE = 2048
+
+
+_HEADER = struct.Struct("!I")
+_WINDOWS = sys.platform == "win32"
+
+
+class _Waiter:
+    """Wait for any of the workers' pipes or exits; one selector kept for the whole run.
+
+    Windows pipes can't go in a selector, so there it falls back to
+    ``multiprocessing.connection.wait``.
+    """
+
+    def __init__(self):
+        self.keys: dict = {}  # handle -> data
+        self.sel = None if _WINDOWS else selectors.DefaultSelector()
+
+    def add(self, handle, data) -> None:
+        self.keys[handle] = data
+        if self.sel is not None:
+            self.sel.register(handle, selectors.EVENT_READ, data)
+
+    def remove(self, handle) -> None:
+        if self.keys.pop(handle, None) is not None and self.sel is not None:
+            self.sel.unregister(handle)
+
+    def wait(self, timeout):
+        """The data of every handle that is ready."""
+        if self.sel is not None:
+            return [key.data for key, _ in self.sel.select(timeout)]
+        return [self.keys[h] for h in mp.connection.wait(list(self.keys), timeout)]
+
+    def close(self) -> None:
+        if self.sel is not None:
+            self.sel.close()
+
+
+class _Sender:
+    """Worker side of the result pipe: one length-prefixed pickle per message.
+
+    The main process reads whole pipe-fulls at a time and splits them itself
+    (see ``_Inbox``), instead of two reads per message as
+    ``Connection.recv`` does. With fast tests that reading was most of the
+    main process's time. Every result is still written as soon as it exists,
+    so a worker that crashes loses nothing it already reported.
+    """
+
+    def __init__(self, conn):
+        self.conn = conn  # kept open for the worker's life
+        self.fd = conn.fileno()
+
+    def send(self, msg) -> None:
+        if _WINDOWS:  # pipe handles there aren't file descriptors
+            self.conn.send(msg)
+            return
+        data = pickle.dumps(msg, pickle.HIGHEST_PROTOCOL)
+        view = memoryview(_HEADER.pack(len(data)) + data)
+        while view:
+            view = view[os.write(self.fd, view) :]
+
+    def close(self) -> None:
+        self.conn.close()
+
+
+class _Inbox:
+    """Main side of one worker's result pipe: read what's there, yield whole messages."""
+
+    def __init__(self, conn):
+        self.conn = conn
+        self.fd = conn.fileno()
+        self.buf = bytearray()
+        self.eof = False
+
+    def read(self) -> list:
+        """One read: the messages it completes. Sets ``eof`` when the worker's end is closed."""
+        if _WINDOWS:
+            return self._read_connection()
+        chunk = os.read(self.fd, 1 << 16)
+        if not chunk:
+            self.eof = True
+            return []
+        self.buf += chunk
+        return self._split()
+
+    def drain(self) -> list:
+        """Read until the worker's end is closed (only once the worker has exited)."""
+        msgs = []
+        while not self.eof:
+            msgs += self.read()
+        return msgs
+
+    def _read_connection(self) -> list:
+        msgs = []
+        try:
+            msgs.append(self.conn.recv())
+            while self.conn.poll():
+                msgs.append(self.conn.recv())
+        except EOFError:
+            self.eof = True
+        return msgs
+
+    def _split(self) -> list:
+        msgs, buf, pos, size = [], self.buf, 0, len(self.buf)
+        while size - pos >= 4:
+            (n,) = _HEADER.unpack_from(buf, pos)
+            if size - pos - 4 < n:
+                break
+            msgs.append(pickle.loads(buf[pos + 4 : pos + 4 + n]))
+            pos += 4 + n
+        del buf[:pos]
+        return msgs
+
+
+def _set_running(slot, nodeid: str) -> None:
+    """Write the id of the test about to run into shared memory the main process can read."""
+    data = nodeid.encode("utf-8", "replace")[: RUNNING_SIZE - 1] + b"\0"
+    slot[: len(data)] = data
+
+
 def _worker_main(
-    wid: int, root: str, capture: bool, compat: bool, tasks, conn, stop, first=None, lane=None, rewrite: bool = False
+    wid: int, root: str, capture: bool, compat: bool, tasks, conn, stop, running,
+    first=None, lane=None, rewrite: bool = False,
 ) -> None:
-    # conn.send is synchronous, so "start" is delivered before the test runs.
-    # That is how a crash gets pinned on the test that caused it.
+    # Before each test the worker writes its id into ``running``, shared
+    # memory the main process reads only if the worker dies. That is how a
+    # crash gets pinned on the test that caused it, without a message per test.
     # ``first`` is (work, from_lane): what was left of a crashed worker's file.
     sys.path.insert(0, root)
+    conn = _Sender(conn)
     ex = _executor(root, capture, compat, worker=f"w{wid}", rewrite=rewrite)
     source = _LaneSource(tasks, lane) if lane is not None else _SharedSource(tasks)
     try:
@@ -210,34 +341,134 @@ def _worker_main(
             # tests, so a resource that discovery missed is reported there.
             ex.resource_check = not from_lane
             if not isinstance(work, list):
-                _run_one(work, ex, conn)
+                _run_one(work, ex, conn, running)
                 continue
-            # A whole file, kept on this worker so its module fixtures run once.
-            conn.send(("took", (work, from_lane)))  # so a crash can hand on the rest of the file
+            # Several tests: a whole file kept on this worker so its module
+            # fixtures run once, or a run of fast tests sent together.
+            running[0] = b"\0"  # none of them has started
+            conn.send(("took", (work, from_lane)))  # so a crash can hand on the rest
             for item in work:
                 if stop.is_set():
                     break
-                _run_one(item, ex, conn)
+                _run_one(item, ex, conn, running)
     finally:
         conn.send(("done", ex.close()))
         conn.close()
 
 
-def _run_one(item, ex: Executor, conn) -> None:
-    conn.send(("start", item.nodeid))
+def _run_one(item, ex: Executor, conn, running) -> None:
+    _set_running(running, item.nodeid)
     for r in ex.run(item):
         conn.send(("result", r))
 
 
 class _Worker:
-    def __init__(self, wid: int, proc, conn, slot: int):
+    def __init__(self, wid: int, proc, conn, slot: int, running):
         self.wid = wid
         self.slot = slot  # a replacement takes the slot of the worker it replaces
         self.proc = proc
         self.conn = conn
-        self.running: str | None = None  # nodeid of the test it is running
-        self.batch: list = []  # the last whole file it took, to hand on if it crashes
+        self.inbox = _Inbox(conn)
+        self.running_buf = running  # shared memory: id of the test it is running
+        self.running: str | None = None  # read from running_buf when it dies
+        self.batch: list = []  # the last list of tests it took, to hand on if it crashes
         self.batch_from_lane = False
+
+
+class _Feeder:
+    """Discovery, run a little at a time by the main loop between reading results.
+
+    Discovery used to run in its own thread. With fast tests that thread, the
+    main thread reading results and the queue's own thread all wanted the GIL,
+    and discovery ended up the slowest part of a parallel run. Now the main
+    loop calls ``step`` whenever it has nothing to read, so there is one
+    thread doing both jobs, as in ``-n 0``.
+
+    Each message on the queue also costs a little, which matters only when
+    tests take microseconds. ``step`` groups consecutive tests from one file
+    into a list of up to ``chunk()`` tests, aiming at about 2ms of work per
+    list, from the durations of the results so far. Until the first results
+    are in, and whenever tests take 2ms or more, tests go one at a time, so
+    slow tests still spread over every worker. It also holds back while more
+    than ``limit`` tests are queued and not yet reported, so the queue can't
+    fill with single tests before the first results show how fast they are.
+    """
+
+    TARGET = 0.002  # seconds of work per list
+    MAX = 16
+    STEP_ITEMS = 64  # tests discovered per step, between reads of results
+
+    def __init__(self, opts: Options, tasks, lane):
+        self.work = iter(_batches(opts))
+        self.tasks = tasks
+        self.lane = lane
+        self.pending: list = []  # consecutive single tests from one file, sent together
+        self.avg: float | None = None
+        self.sent = 0
+        self.reported = 0
+        self.limit = 32 * max(1, opts.workers)
+        self.done = False
+        self.error: BaseException | None = None
+        self.waiting_since: float | None = None
+
+    def chunk(self) -> int:
+        if self.avg is None:
+            return 1
+        return max(1, min(self.MAX, int(self.TARGET / max(self.avg, 1e-6))))
+
+    def result(self, duration: float) -> None:
+        self.avg = duration if self.avg is None else 0.9 * self.avg + 0.1 * duration
+        self.reported += 1
+
+    def has_room(self) -> bool:
+        if self.sent - self.reported <= self.limit:
+            self.waiting_since = None
+            return True
+        # No results for a while: slow tests, or tests that report nothing
+        # (an empty parametrize). Holding back longer can't help.
+        now = time.perf_counter()
+        if self.waiting_since is None:
+            self.waiting_since = now
+        return now - self.waiting_since > 0.1
+
+    def step(self, stop) -> bool:
+        """Discover and queue up to STEP_ITEMS tests; False if it is holding back for results.
+
+        Sets ``done`` at the end (or on error or stop).
+        """
+        try:
+            for _ in range(self.STEP_ITEMS):
+                if stop.is_set():
+                    self.done = True
+                    return True
+                if not self.has_room():
+                    return False
+                try:
+                    work, uses_resource = next(self.work)
+                except StopIteration:
+                    self._send_pending()
+                    self.done = True
+                    return True
+                if uses_resource or isinstance(work, list):
+                    self._send_pending()
+                    (self.lane if uses_resource else self.tasks).put(work)
+                    self.sent += len(work) if isinstance(work, list) else 1
+                    continue
+                if self.pending and (self.pending[0].path != work.path or len(self.pending) >= self.chunk()):
+                    self._send_pending()
+                self.pending.append(work)
+                if self.chunk() == 1:
+                    self._send_pending()
+        except BaseException as e:  # noqa: BLE001 - raised again once the workers are stopped
+            self.error = e
+            self.done = True
+        return True
+
+    def _send_pending(self) -> None:
+        items, self.pending = self.pending, []  # a new list: the queue pickles the old one later
+        if items:
+            self.tasks.put(items[0] if len(items) == 1 else items)
+            self.sent += len(items)
 
 
 def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
@@ -246,97 +477,108 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
     lane = ctx.Queue()  # tests that use a shared resource; only slot 0 reads it
     stop = ctx.Event()
     workers: dict[int, _Worker] = {}
-    fed_all = threading.Event()
-    # Held while the feeder ends the queues and while a worker is added, so a
-    # replacement either gets the feeder's end markers or its own, never neither.
-    ending = threading.Lock()
-    feed_error: list[BaseException] = []
+    fed_all = False  # end markers are on the queues
 
     def start_worker(slot: int, first=None) -> None:
         wid = len(workers)
         reader, writer = ctx.Pipe(duplex=False)
+        running = RawArray("c", RUNNING_SIZE)
         p = ctx.Process(
             target=_worker_main,
-            args=(wid, opts.root, opts.capture, opts.compat, tasks, writer, stop, first, lane if slot == 0 else None, opts.rewrite),
+            args=(wid, opts.root, opts.capture, opts.compat, tasks, writer, stop, running,
+                  first, lane if slot == 0 else None, opts.rewrite),
             name=f"ok-worker-{wid}",
             daemon=True,
         )
         p.start()
         writer.close()
-        with ending:
-            workers[wid] = _Worker(wid, p, reader, slot)
-            if fed_all.is_set():
-                tasks.put(None)  # the feeder's sentinels are spoken for
-                if slot == 0:
-                    lane.put(None)  # in case the worker it replaces already took the lane's
+        workers[wid] = _Worker(wid, p, reader, slot, running)
+        if fed_all:
+            tasks.put(None)  # the end markers already sent are spoken for
+            if slot == 0:
+                lane.put(None)  # in case the worker it replaces already took the lane's
 
-    def feed() -> None:
-        try:
-            for work, uses_resource in _batches(opts):
-                if stop.is_set():
-                    break
-                (lane if uses_resource else tasks).put(work)
-        except BaseException as e:  # noqa: BLE001
-            feed_error.append(e)
-        finally:
-            with ending:
-                lane.put(None)
-                for _ in range(len(workers)):
-                    tasks.put(None)
-                fed_all.set()
+    def end_queues() -> None:
+        nonlocal fed_all
+        lane.put(None)
+        for _ in range(len(workers)):
+            tasks.put(None)
+        fed_all = True
 
-    # Start workers before the feeder thread exists, so fork happens single-threaded.
+    # Start every worker before any thread exists (the queues start theirs on
+    # first use), so fork happens single-threaded.
     for slot in range(opts.workers):
         start_worker(slot)
-    feeder = threading.Thread(target=feed, name="ok-feeder", daemon=True)
-    feeder.start()
+    feeder = _Feeder(opts, tasks, lane)
 
     live = dict(workers)
+    waiter = _Waiter()
+
+    def watch(w: _Worker) -> None:
+        waiter.add(w.conn, (w, "conn"))
+        waiter.add(w.proc.sentinel, (w, "exit"))
+
+    def unwatch(w: _Worker) -> None:
+        waiter.remove(w.conn)
+        waiter.remove(w.proc.sentinel)
+
+    for w in live.values():
+        watch(w)
     try:
         while live:
-            by_handle = {}
-            for w in live.values():
-                by_handle[w.conn] = w
-                by_handle[w.proc.sentinel] = w
-            for handle in mp.connection.wait(list(by_handle)):
-                w = by_handle[handle]
+            timeout = None  # discovery is over: wait for results
+            if not feeder.done:
+                moving = feeder.step(stop)
+                if feeder.done:
+                    end_queues()
+                else:
+                    # Discovery has more: just look for results, or wait a little
+                    # if it is holding back until results come in.
+                    timeout = 0 if moving else 0.01
+            for w, what in waiter.wait(timeout):
                 if w.wid not in live:
                     continue
-                exited = False
-                if handle is w.conn:
-                    try:
-                        kind, payload = w.conn.recv()
-                    except EOFError:
-                        exited = True  # pipe closed without "done": the worker died
-                    else:
-                        if kind == "start":
-                            w.running = payload
-                        elif kind == "result":
-                            if on_result(payload):
-                                stop.set()
-                        elif kind == "took":
-                            (w.batch, w.batch_from_lane), w.running = payload, None
-                        elif kind == "done":
-                            summary.session_errors += payload
-                            del live[w.wid]
+                if what == "conn":
+                    msgs = w.inbox.read()
                 else:
-                    # Process exited. Read anything it sent first; crash only if nothing is left.
-                    exited = not w.conn.poll()
+                    # Process exited. Read everything it sent; a crash is an exit without "done".
+                    msgs = w.inbox.drain()
+                done = False
+                for kind, payload in msgs:
+                    if kind == "result":
+                        feeder.result(payload["duration"])
+                        if on_result(payload):
+                            stop.set()
+                    elif kind == "took":
+                        w.batch, w.batch_from_lane = payload
+                    elif kind == "done":
+                        summary.session_errors += payload
+                        done = True
+                if done:
+                    del live[w.wid]
+                    unwatch(w)
+                    continue
+                exited = w.inbox.eof
                 if exited:
                     del live[w.wid]
+                    unwatch(w)
+                    w.running = w.running_buf.value.decode("utf-8", "replace") or None
                     _report_crash(w, on_result, summary)
                     if not stop.is_set():
                         # Keep the pool at strength so queued tests still run. The
                         # replacement first runs what was left of the crashed batch.
                         rest = _left_over(w)
                         start_worker(w.slot, (rest, w.batch_from_lane) if rest else None)
-                        live[len(workers) - 1] = workers[len(workers) - 1]
+                        new = workers[len(workers) - 1]
+                        live[new.wid] = new
+                        watch(new)
     except KeyboardInterrupt:
         stop.set()
         for w in workers.values():
             w.proc.terminate()
         raise
     finally:
+        waiter.close()
         stop.set()
         for w in workers.values():
             w.proc.join(timeout=5)
@@ -346,8 +588,8 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
         # let their feeder threads hold up exit trying to write it.
         tasks.cancel_join_thread()
         lane.cancel_join_thread()
-    if feed_error:
-        raise feed_error[0]
+    if feeder.error is not None:
+        raise feeder.error
 
 
 def _left_over(w: _Worker) -> list:

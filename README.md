@@ -374,9 +374,9 @@ check the text of pytest's assertion messages pass now too):
 ## How it works
 
 ```
-main process                               worker processes (N)
-feeder thread: walk + ast-parse files --> task queue --> import, fixtures, run
-main thread:   print results         <-- one pipe per worker <--
+main process (one thread)                  worker processes (N)
+walk + ast-parse files, a few at a time --> task queue --> import, fixtures, run
+print results, between discovery steps  <-- one pipe per worker <--
 ```
 
 * `discover.py` walks directories with `os.scandir` and parses each test file
@@ -387,8 +387,13 @@ main thread:   print results         <-- one pipe per worker <--
 * Tests that use a shared resource go on a second queue, the resource lane.
   Only worker 0 reads it, and it takes lane work before shared work.
 * `runner.py` starts workers before discovery (fork on Linux: ~10ms to first
-  result), streams results back, and pins a crash (segfault, `os._exit`) on
-  the test that caused it, then starts a replacement worker.
+  result), then runs discovery a few tests at a time between reading results,
+  in the one main thread. Once results show tests are fast, it queues
+  consecutive tests from a file in groups of up to 16. Workers write each
+  result to their pipe as soon as it exists, and the main process reads whole
+  pipe-fulls at once. Before each test a worker writes the test's id to shared
+  memory, so a crash (segfault, `os._exit`) is pinned on the test that caused
+  it, and a replacement worker runs whatever was left of its group.
 
 ## Where Rust would help
 
@@ -418,14 +423,15 @@ test's body runs. Made by `python bench/bench.py table --write`.
 
 | | wall, trivial tests | first test starts | wall, 2ms tests |
 |---|---|---|---|
-| `ok -n 0` | 243ms | 75ms | 7.05s |
-| `ok -n 4` | 253ms | 62ms | 1.88s |
-| `pytest` | 1.65s | 578ms | 9.20s |
-| `pytest -n 4` | 2.31s | 930ms | 3.64s |
+| `ok -n 0` | 162ms | 46ms | 6.68s |
+| `ok -n 4` | 132ms | 54ms | 1.77s |
+| `pytest` | 1.40s | 459ms | 8.43s |
+| `pytest -n 4` | 1.82s | 758ms | 3.15s |
 <!-- bench:table:end -->
 
-With trivial tests, starting workers costs more than it saves, for both
-tools. pytest does a lot more (plugins, hooks, assertion rewriting by
+With trivial tests, starting workers costs pytest more than it saves; ok
+sends fast tests to workers in small groups and reads results in bulk, so its
+workers come out ahead. pytest does a lot more (plugins, hooks, assertion rewriting by
 default), so this is not a fair fight, but it shows the effect of not
 collecting first. See [ok compared to pytest](docs/ok-vs-pytest.md) for
 timings on real projects' suites.
