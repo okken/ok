@@ -488,3 +488,18 @@ from the machine they were set on.
 `--against` takes any branch, tag or commit whose `src/ok` is this restarted
 ok (not the older pytest fork on `main` today). `--json FILE` saves the
 medians, for keeping a record.
+
+### Crash stress
+
+`bench/crash_stress.py` checks target 6, that crashes never stall a run. It
+runs `ok -n 4` on a suite with a test that segfaults and one that calls
+`os._exit`, 100 times by default, and fails a run that takes more than 0.5s
+longer than the same suite without crashes, misses either crash by name, or
+loses any other test. `--runs 25` makes it quicker, and the pull request job
+runs it that way after the speed check.
+
+```
+$ python bench/crash_stress.py
+Without crashes the suite takes 0.42s; each run may take 0.92s.
+100 of 100 runs met target 6. Times: median 0.43s, slowest 0.46s (budget 0.92s).
+```
