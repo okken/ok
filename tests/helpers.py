@@ -10,13 +10,13 @@ def write(directory, files):
         path.write_text(textwrap.dedent(body))
 
 
-def run_ok(directory, *args):
+def run_ok(directory, *args, env=None):
     proc = subprocess.run(
         [sys.executable, "-m", "ok", *args],
         cwd=directory,
         capture_output=True,
         text=True,
         timeout=60,
-        env={"NO_COLOR": "1", "PATH": ""},
+        env={"NO_COLOR": "1", "PATH": "", **(env or {})},
     )
     return proc.returncode, proc.stdout + proc.stderr

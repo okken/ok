@@ -88,7 +88,7 @@ for `pytest.raises`, `approx` and the like
 | unittest and doctest | Runs both | No |
 | Command line options | Many (`--lf`, `--pdb`, `--tb`, `-m`, `--durations`, ...) | `-n`, `-k`, `-x`, `-s`, `-v`, `--assert`, `--pytest-compat` |
 | Dependencies | pluggy, iniconfig, packaging, pygments | None (`--pytest-compat` needs pytest) |
-| Platforms | Linux, macOS, Windows | Workers use fork on Linux, forkserver on macOS, spawn on Windows; only timed on Linux so far |
+| Platforms | Linux, macOS, Windows | Workers are plain forks talking over pipes on Linux and macOS (`OK_WORKERS=multiprocessing` switches back to multiprocessing), and multiprocessing spawn on Windows; only timed on Linux so far |
 | Maturity | Stable, widely used | Early prototype |
 
 ## Speed

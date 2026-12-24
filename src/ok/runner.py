@@ -17,6 +17,11 @@ Tests that use a shared resource (a fixture declared with ``resource=``, or
 worker in slot 0 reads it, and it takes lane work before anything else, so
 those tests run one at a time while the other workers keep going.
 
+On Linux and macOS workers are started with a plain ``os.fork`` and talk over
+pipes (see ``_ForkPool``): importing multiprocessing alone took ~30ms, more
+than the whole of a small run. Windows has no fork, so there workers come from
+multiprocessing as before.
+
 Rust candidates: the queues and result handling are cheap already; the
 feeder (walk + parse) is the part worth moving to Rust. Running tests stays
 in Python by nature.
@@ -29,9 +34,9 @@ import struct
 import sys
 import time
 
-# multiprocessing, queue, selectors and pickle cost ~20ms to import and only
-# parallel runs use them, so they're imported where they're first needed and
-# a -n 0 run doesn't pay for them.
+# selectors and pickle (and multiprocessing and queue on Windows) cost time to
+# import and only parallel runs use them, so they're imported where they're
+# first needed and a -n 0 run doesn't pay for them.
 
 from ok.discover import iter_batches, iter_items
 from ok.execute import ERROR, FAILED, Executor
@@ -169,6 +174,7 @@ class _LaneSource:
         self.lane = lane
         self.tasks_done = False
         self.lane_done = False
+        self.empty = getattr(tasks, "Empty", None) or _queue_empty()
 
     def get(self):
         """Return ``(work, from_lane)``; ``(None, False)`` when both queues are done."""
@@ -177,7 +183,7 @@ class _LaneSource:
                 try:
                     # Block only when nothing else can come.
                     work = self.lane.get() if self.tasks_done else self.lane.get_nowait()
-                except _queue_empty():
+                except self.empty:
                     pass
                 else:
                     if work is None:
@@ -187,7 +193,7 @@ class _LaneSource:
             if not self.tasks_done:
                 try:
                     work = self.tasks.get(timeout=None if self.lane_done else self.POLL)
-                except _queue_empty():
+                except self.empty:
                     continue
                 if work is None:
                     self.tasks_done = True
@@ -222,6 +228,7 @@ class _Waiter:
         import selectors
 
         self.EVENT_READ = selectors.EVENT_READ
+        self.EVENT_WRITE = selectors.EVENT_WRITE
         self.sel = None if _WINDOWS else selectors.DefaultSelector()
 
     def add(self, handle, data) -> None:
@@ -232,6 +239,16 @@ class _Waiter:
     def remove(self, handle) -> None:
         if self.keys.pop(handle, None) is not None and self.sel is not None:
             self.sel.unregister(handle)
+
+    def want_write(self, handle, data) -> None:
+        """Also wake when ``handle`` can take more (data), or stop watching that (None)."""
+        if self.sel is None or self.keys.get(handle, None) == data:
+            return
+        if self.keys.pop(handle, None) is not None:
+            self.sel.unregister(handle)
+        if data is not None:
+            self.keys[handle] = data
+            self.sel.register(handle, self.EVENT_WRITE, data)
 
     def wait(self, timeout):
         """The data of every handle that is ready."""
@@ -335,6 +352,10 @@ def _set_running(slot, nodeid: str) -> None:
     slot[: len(data)] = data
 
 
+def _read_running(slot) -> str | None:
+    return bytes(slot[:RUNNING_SIZE]).split(b"\0", 1)[0].decode("utf-8", "replace") or None
+
+
 def _worker_main(
     wid: int, root: str, capture: bool, compat: bool, tasks, conn, stop, running,
     first=None, lane=None, rewrite: bool = False,
@@ -360,7 +381,7 @@ def _worker_main(
                 continue
             # Several tests: a whole file kept on this worker so its module
             # fixtures run once, or a run of fast tests sent together.
-            running[0] = b"\0"  # none of them has started
+            running[0:1] = b"\0"  # none of them has started
             conn.send(("took", (work, from_lane)))  # so a crash can hand on the rest
             for item in work:
                 if stop.is_set():
@@ -487,29 +508,20 @@ class _Feeder:
 
 
 def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
-    import multiprocessing as mp
-    from multiprocessing.sharedctypes import RawArray
-
-    ctx = mp.get_context(_start_method())
-    tasks = ctx.Queue()
-    lane = ctx.Queue()  # tests that use a shared resource; only slot 0 reads it
-    stop = ctx.Event()
+    pool = _MpPool() if _use_multiprocessing() else _ForkPool()
+    tasks = pool.tasks
+    lane = pool.lane  # tests that use a shared resource; only slot 0 reads it
+    stop = pool.stop
     workers: dict[int, _Worker] = {}
     fed_all = False  # end markers are on the queues
 
     def start_worker(slot: int, first=None) -> None:
         wid = len(workers)
-        reader, writer = ctx.Pipe(duplex=False)
-        running = RawArray("c", RUNNING_SIZE)
-        p = ctx.Process(
-            target=_worker_main,
-            args=(wid, opts.root, opts.capture, opts.compat, tasks, writer, stop, running,
-                  first, lane if slot == 0 else None, opts.rewrite),
-            name=f"ok-worker-{wid}",
-            daemon=True,
+        p, reader, running = pool.start(
+            wid,
+            (wid, opts.root, opts.capture, opts.compat, tasks, None, stop, None,
+             first, lane if slot == 0 else None, opts.rewrite),
         )
-        p.start()
-        writer.close()
         workers[wid] = _Worker(wid, p, reader, slot, running)
         if fed_all:
             tasks.put(None)  # the end markers already sent are spoken for
@@ -534,11 +546,13 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
 
     def watch(w: _Worker) -> None:
         waiter.add(w.conn, (w, "conn"))
-        waiter.add(w.proc.sentinel, (w, "exit"))
+        if w.proc.sentinel is not None:  # forked workers: their pipe's end is the exit
+            waiter.add(w.proc.sentinel, (w, "exit"))
 
     def unwatch(w: _Worker) -> None:
         waiter.remove(w.conn)
-        waiter.remove(w.proc.sentinel)
+        if w.proc.sentinel is not None:
+            waiter.remove(w.proc.sentinel)
 
     for w in live.values():
         watch(w)
@@ -553,8 +567,11 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
                     # Discovery has more: just look for results, or wait a little
                     # if it is holding back until results come in.
                     timeout = 0 if moving else 0.01
+            for q, waiting in pool.flush():
+                # What a pipe couldn't take yet: wake when it can take more.
+                waiter.want_write(q, (None, "flush") if waiting else None)
             for w, what in waiter.wait(timeout):
-                if w.wid not in live:
+                if w is None or w.wid not in live:
                     continue
                 if what == "conn":
                     msgs = w.inbox.read()
@@ -580,7 +597,7 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
                 if exited:
                     del live[w.wid]
                     unwatch(w)
-                    w.running = w.running_buf.value.decode("utf-8", "replace") or None
+                    w.running = _read_running(w.running_buf)
                     _report_crash(w, on_result, summary)
                     if not stop.is_set():
                         # Keep the pool at strength so queued tests still run. The
@@ -602,10 +619,7 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
             w.proc.join(timeout=5)
             if w.proc.is_alive():
                 w.proc.terminate()
-        # Work left on the queues after -x or Ctrl-C will never be read; don't
-        # let their feeder threads hold up exit trying to write it.
-        tasks.cancel_join_thread()
-        lane.cancel_join_thread()
+        pool.close()
     if feeder.error is not None:
         raise feeder.error
 
@@ -638,10 +652,269 @@ def _report_crash(w: _Worker, on_result, summary: Summary) -> None:
     )
 
 
-def _start_method() -> str:
-    # fork starts workers ~7x faster than forkserver (10ms vs 70ms to first
-    # result on Linux). Workers are started before any thread exists, which is
-    # what makes fork safe here. macOS fork is unreliable; Windows lacks it.
-    if sys.platform.startswith("linux"):
-        return "fork"
-    return "spawn" if sys.platform == "win32" else "forkserver"
+def _use_multiprocessing() -> bool:
+    # OK_WORKERS=multiprocessing keeps the old way on Linux and macOS too, in
+    # case plain fork ever misbehaves somewhere.
+    return _WINDOWS or os.environ.get("OK_WORKERS") == "multiprocessing"
+
+
+class _MpPool:
+    """Workers from multiprocessing: Windows, or when asked for."""
+
+    def __init__(self):
+        import multiprocessing as mp
+
+        method = "spawn" if _WINDOWS else "fork" if sys.platform.startswith("linux") else "forkserver"
+        self.ctx = mp.get_context(method)
+        self.tasks = self.ctx.Queue()
+        self.lane = self.ctx.Queue()
+        self.stop = self.ctx.Event()
+
+    def start(self, wid: int, args: tuple):
+        from multiprocessing.sharedctypes import RawArray
+
+        reader, writer = self.ctx.Pipe(duplex=False)
+        running = RawArray("c", RUNNING_SIZE)
+        args = args[:5] + (writer, args[6], running) + args[8:]
+        p = self.ctx.Process(target=_worker_main, args=args, name=f"ok-worker-{wid}", daemon=True)
+        p.start()
+        writer.close()
+        return p, reader, running
+
+    def flush(self) -> list:
+        return []  # the queues have threads of their own for that
+
+    def close(self) -> None:
+        # Work left on the queues after -x or Ctrl-C will never be read; don't
+        # let their feeder threads hold up exit trying to write it.
+        self.tasks.cancel_join_thread()
+        self.lane.cancel_join_thread()
+
+
+class _Fd:
+    """A bare file descriptor that selectors, ``_Sender`` and ``_Inbox`` can use."""
+
+    def __init__(self, fd: int):
+        self.fd = fd
+
+    def fileno(self) -> int:
+        return self.fd
+
+    def close(self) -> None:
+        if self.fd >= 0:
+            os.close(self.fd)
+            self.fd = -1
+
+
+class _Flag:
+    """A stop flag in shared memory, for forked workers."""
+
+    def __init__(self):
+        import mmap
+
+        self.mem = mmap.mmap(-1, 1)
+
+    def set(self) -> None:
+        self.mem[0] = 1
+
+    def is_set(self) -> bool:
+        return self.mem[0] == 1
+
+
+class _PipeQueue:
+    """A queue on a pipe: the main process writes, any number of forked workers read.
+
+    Each message is a length-prefixed pickle. The main process is the only
+    writer and never blocks: what the pipe can't take yet waits in ``out``
+    until the main loop sees the pipe writable again (``flush``). A worker
+    holds a one-byte token, read from a second pipe, while it reads a message,
+    so two workers never split one between them.
+    """
+
+    class Empty(Exception):
+        pass
+
+    def __init__(self, shared: bool):
+        import pickle
+
+        self.dumps = pickle.dumps
+        self.loads = pickle.loads
+        self.r, self.w = os.pipe()
+        os.set_blocking(self.w, False)
+        self.out = bytearray()
+        self.token = None
+        if shared:
+            self.token = os.pipe()
+            os.set_blocking(self.token[0], False)
+            os.write(self.token[1], b"t")
+
+    # main process
+    def fileno(self) -> int:
+        return self.w
+
+    def put(self, obj) -> None:
+        data = self.dumps(obj, -1)
+        self.out += _HEADER.pack(len(data)) + data
+        self.flush()
+
+    def flush(self) -> bool:
+        """Write what the pipe takes; True if some is still waiting."""
+        if self.out:
+            try:
+                n = os.write(self.w, self.out)
+            except BlockingIOError:
+                n = 0
+            del self.out[:n]
+        return bool(self.out)
+
+    # worker
+    def in_worker(self) -> None:
+        os.close(self.w)  # so a worker sees the end if the main process dies
+
+    def get(self, timeout: float | None = None):
+        import select
+
+        deadline = None if timeout is None else time.monotonic() + timeout
+        if self.token is not None and not self._take_token(deadline):
+            raise self.Empty
+        try:
+            if deadline is not None:
+                left = max(0.0, deadline - time.monotonic())
+                if not select.select([self.r], [], [], left)[0]:
+                    raise self.Empty
+            head = self._read(4)
+            if head is None:
+                return None  # the main process is gone: stop
+            body = self._read(_HEADER.unpack(head)[0])
+            return None if body is None else self.loads(body)
+        finally:
+            if self.token is not None:
+                os.write(self.token[1], b"t")
+
+    def get_nowait(self):
+        return self.get(0.0)
+
+    def _take_token(self, deadline) -> bool:
+        import select
+
+        while True:
+            left = None if deadline is None else max(0.0, deadline - time.monotonic())
+            if not select.select([self.token[0]], [], [], left)[0]:
+                return False
+            try:
+                if os.read(self.token[0], 1):
+                    return True
+            except BlockingIOError:
+                pass  # another worker took it first
+
+    def _read(self, n: int):
+        buf = b""
+        while len(buf) < n:
+            chunk = os.read(self.r, n - len(buf))
+            if not chunk:
+                return None
+            buf += chunk
+        return buf
+
+
+class _ForkedProcess:
+    """Just enough of multiprocessing.Process for a worker made with os.fork."""
+
+    sentinel = None
+
+    def __init__(self, pid: int):
+        self.pid = pid
+        self.exitcode: int | None = None
+
+    def _reap(self, block: bool) -> None:
+        if self.exitcode is not None:
+            return
+        try:
+            pid, status = os.waitpid(self.pid, 0 if block else os.WNOHANG)
+        except ChildProcessError:
+            self.exitcode = -1
+            return
+        if pid:
+            self.exitcode = os.waitstatus_to_exitcode(status)
+
+    def join(self, timeout: float | None = None) -> None:
+        if timeout is None:
+            self._reap(True)
+            return
+        deadline = time.monotonic() + timeout
+        while True:
+            self._reap(False)
+            if self.exitcode is not None or time.monotonic() >= deadline:
+                return
+            time.sleep(0.002)
+
+    def is_alive(self) -> bool:
+        self._reap(False)
+        return self.exitcode is None
+
+    def terminate(self) -> None:
+        import signal
+
+        if self.is_alive():
+            try:
+                os.kill(self.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+
+class _ForkPool:
+    """Workers made with a plain os.fork, talking over pipes (Linux and macOS).
+
+    Workers are started before discovery imports anything, so the main
+    process has no threads and little state when it forks.
+    """
+
+    def __init__(self):
+        self.tasks = _PipeQueue(shared=True)
+        self.lane = _PipeQueue(shared=False)
+        self.stop = _Flag()
+
+    def start(self, wid: int, args: tuple):
+        import mmap
+
+        reader, writer = os.pipe()
+        running = mmap.mmap(-1, RUNNING_SIZE)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        pid = os.fork()
+        if pid == 0:  # the worker
+            code = 0
+            try:
+                os.close(reader)
+                self.tasks.in_worker()
+                self.lane.in_worker()
+                try:
+                    sys.stdin.close()
+                    sys.stdin = open(os.devnull)
+                except OSError:
+                    pass
+                _worker_main(*(args[:5] + (_Fd(writer), args[6], running) + args[8:]))
+            except KeyboardInterrupt:
+                code = 1
+            except BaseException:  # noqa: BLE001 - nothing above this frame may run in a worker
+                code = 1
+                try:
+                    import traceback
+
+                    traceback.print_exc()
+                except BaseException:  # noqa: BLE001
+                    pass
+            finally:
+                try:
+                    sys.stdout.flush()
+                    sys.stderr.flush()
+                finally:
+                    os._exit(code)
+        os.close(writer)
+        return _ForkedProcess(pid), _Fd(reader), running
+
+    def flush(self) -> list:
+        return [(self.tasks, self.tasks.flush()), (self.lane, self.lane.flush())]
+
+    def close(self) -> None:
+        pass
