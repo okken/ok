@@ -335,3 +335,26 @@ def test_resource_names_are_checked():
             pass
         else:
             raise AssertionError(f"resource={bad!r} was accepted")
+
+
+def test_crash_inside_a_group_of_fast_tests_runs_the_rest(tmp_path):
+    # Fast tests are queued in groups once the first results are in. A crash
+    # partway through a group must still run the tests after it, and report
+    # every test before it.
+    body = "import os\n"
+    body += "".join(f"def test_a{i}(): pass\n" for i in range(200))
+    body += "def test_crash():\n    os._exit(3)\n"
+    body += "".join(f"def test_b{i}(): pass\n" for i in range(40))
+    write(tmp_path, {"test_a.py": body})
+    code, out = run_ok(tmp_path, "-n1")
+    assert code == 1
+    assert "died (exit code 3)" in out
+    assert "240 passed" in out
+
+
+def test_many_fast_tests_on_workers_all_report(tmp_path):
+    write(tmp_path, {f"d{d}/test_{f}.py": "".join(f"def test_{t}(): pass\n" for t in range(20))
+                     for d in range(5) for f in "abcd"})
+    code, out = run_ok(tmp_path, "-n3")
+    assert code == 0, out
+    assert "400 passed" in out
