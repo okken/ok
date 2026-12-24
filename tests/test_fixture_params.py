@@ -328,3 +328,153 @@ def test_parametrized_resource_fixture(tmp_path, mode):
     assert code == 0, out
     assert "test_a.py::test_b[2] PASSED" in out
     assert "5 passed" in out
+
+
+@ok.parametrize("mode", MODES)
+def test_read_each_fixtures_value_with_double_underscore(tmp_path, mode):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.fixture
+        @ok.parametrize("x", [1, 2])
+        def foo(x):
+            return {"foo": x}
+
+        @ok.fixture
+        @ok.parametrize("x", [10, 20])
+        def bar(x):
+            return {"bar": x}
+
+        @ok.fixture
+        def uses_bar(bar):
+            return bar
+
+        def test_both(foo, bar, foo__x, bar__x):
+            assert foo == {"foo": foo__x}
+            assert bar == {"bar": bar__x}
+
+        def test_through_another_fixture(uses_bar, bar__x):
+            assert uses_bar == {"bar": bar__x}
+
+        def test_value_only(foo__x):
+            assert foo__x in (1, 2)
+    """})
+    code, out = run_ok(tmp_path, mode, "-v")
+    assert code == 0, out
+    for case in ["test_both[1-10]", "test_both[2-20]", "test_through_another_fixture[20]", "test_value_only[2]"]:
+        assert f"test_a.py::{case} PASSED" in out, case
+    assert "8 passed" in out
+
+
+def test_double_underscore_value_follows_a_narrowing_test_param(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.fixture
+        @ok.parametrize("x", [1, 2, 3])
+        def foo(x):
+            return x
+
+        @ok.parametrize("x", [2])
+        def test_narrowed(foo, foo__x):
+            assert foo == foo__x == 2
+    """})
+    code, out = run_ok(tmp_path, "-n0", "-v")
+    assert code == 0, out
+    assert "1 passed" in out
+
+
+def test_a_scoped_fixture_can_read_another_fixtures_value(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.fixture
+        @ok.parametrize("dialect", ["sqlite", "postgres"])
+        def db(dialect):
+            return dialect
+
+        @ok.fixture(scope="module")
+        def label(db__dialect):
+            return "label-" + db__dialect
+
+        def test_label(db, label):
+            assert label == "label-" + db
+    """})
+    code, out = run_ok(tmp_path, "-n0", "-v")
+    assert code == 0, out
+    assert "2 passed" in out
+
+
+def test_double_underscore_names_are_read_only(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.fixture
+        @ok.parametrize("x", [1, 2])
+        def foo(x):
+            return x
+
+        @ok.parametrize("foo__x", [1])
+        def test_pick(foo):
+            pass
+    """})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 1, out
+    assert "'foo__x' is read-only" in out
+    assert "@ok.parametrize('x', [...])" in out
+
+
+def test_double_underscore_mistakes_are_clear(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.fixture
+        @ok.parametrize("x", [1, 2])
+        def foo(x):
+            return x
+
+        @ok.fixture
+        def plain():
+            return 1
+
+        def test_wrong_param(foo__y):
+            pass
+
+        def test_not_parametrized(plain__x):
+            pass
+
+        def test_unknown_fixture(nope__x):
+            pass
+
+        @ok.parametrize("foo", ["fake"])
+        def test_replaced(foo, foo__x):
+            pass
+    """})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 1, out
+    assert "'foo__y': fixture 'foo' has no parametrized argument 'y' (it has 'x')" in out
+    assert "'plain__x': fixture 'plain' isn't parametrized" in out
+    assert "fixture 'nope__x' not found" in out
+    assert "'foo__x' reads a param of fixture 'foo', but the test replaces 'foo'" in out
+    assert out.count("_____ ERROR") == 4, out
+
+
+def test_a_real_fixture_with_a_double_underscore_name_wins(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.fixture
+        @ok.parametrize("x", [1, 2])
+        def foo(x):
+            return x
+
+        @ok.fixture
+        def foo__x():
+            return "mine"
+
+        def test_it(foo__x):
+            assert foo__x == "mine"
+    """})
+    code, out = run_ok(tmp_path, "-n0", "-v")
+    assert code == 0, out
+    assert "test_a.py::test_it PASSED" in out
