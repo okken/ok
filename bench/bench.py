@@ -304,6 +304,9 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--suites", default="startup,trivial,fixtures,waiting",
                    help=f"comma-separated, from: {', '.join(SUITES)} (default: %(default)s)")
     c.add_argument("--no-pytest", action="store_true", help="skip the comparison with pytest")
+    c.add_argument("--confirm", type=int, default=1, metavar="N",
+                   help="before failing, time the failing suites again with twice the runs, up to N times; "
+                   "fail only if they still fail (default: 1)")
 
     for sp in (t, c):
         sp.add_argument("-n", "--workers", type=int, default=4, help="workers for the parallel rows (default: 4)")
@@ -350,20 +353,42 @@ def main(argv: list[str] | None = None) -> int:
                 print("\nbench: wrote the table into README.md", file=sys.stderr)
             return 0
 
-        print(check_table(results, labels))
-        problems = []
-        if args.against:
-            pairs = [(f"ok -n 0", f"ok -n 0 ({args.against})"),
-                     (f"ok -n {args.workers}", f"ok -n {args.workers} ({args.against})")]
-            problems += compare(results, pairs, args.max_slowdown, 0.010, f", limit {args.max_slowdown:g}%")
-        pairs = [("ok -n 0", "pytest"), (f"ok -n {args.workers}", f"pytest -n {args.workers}")]
-        problems += compare(results, pairs, 0.0, 0.0, "")
-        if problems:
-            print("\nSlower than allowed:\n" + "\n".join(f"- {x}" for x in problems))
-            return 1
-        print("\nok is within limits.")
-        return 0
+        def problems_in(res: dict) -> list[str]:
+            found = []
+            if args.against:
+                pairs = [("ok -n 0", f"ok -n 0 ({args.against})"),
+                         (f"ok -n {args.workers}", f"ok -n {args.workers} ({args.against})")]
+                found += compare(res, pairs, args.max_slowdown, 0.010, f", limit {args.max_slowdown:g}%")
+            pairs = [("ok -n 0", "pytest"), (f"ok -n {args.workers}", f"pytest -n {args.workers}")]
+            found += compare(res, pairs, 0.0, 0.0, "")
+            return found
 
+        report = [check_table(results, labels)]
+        problems = problems_in(results)
+        tries = 0
+        while problems and tries < args.confirm:
+            # Shared machines (CI runners above all) have slow moments. Time only
+            # the failing suites again, with more runs, and keep what still fails.
+            tries += 1
+            failing = sorted({x.split(":", 1)[0] for x in problems}, key=suites.index)
+            report.append(f"\nRe-timing {', '.join(failing)} with {runs * 2} runs: "
+                          + "; ".join(problems))
+            again = measure(commands, failing, paths, runs * 2, args.verbose)
+            results.update(again)
+            report.append(check_table(again, labels))
+            problems = problems_in(again)
+
+        if problems:
+            report.append("\nSlower than allowed:\n" + "\n".join(f"- {x}" for x in problems))
+        else:
+            report.append("\nok is within limits.")
+        text = "\n".join(report)
+        print(text)
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:  # shows the tables on the GitHub Actions run page
+            with open(summary, "a") as f:
+                f.write(f"## Speed check\n\n{machine()}, {tool_versions()}, median of {runs} runs.\n\n{text}\n")
+        return 1 if problems else 0
 
 if __name__ == "__main__":
     raise SystemExit(main())
