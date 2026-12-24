@@ -2,13 +2,60 @@
 
 from __future__ import annotations
 
-import inspect
-import shutil
-import tempfile
-from pathlib import Path
-from typing import Any, Callable
+from types import FunctionType
 
 from ok.api import SCOPES, FixtureSpec, fixture
+
+TYPE_CHECKING = False  # typing costs ~5ms to import; only type checkers need it
+if TYPE_CHECKING:
+    from typing import Any, Callable
+
+# Kept out of the import of ok, which every run pays for: inspect (~8ms),
+# pathlib, tempfile and shutil (~6ms) are imported where they're first needed.
+
+_CO_GENERATOR = 0x20
+_CO_VARKEYWORDS = 0x08
+
+
+def _plain(func) -> bool:
+    """A function whose code object tells the whole story of its signature."""
+    return type(func) is FunctionType and "__wrapped__" not in func.__dict__ and "__signature__" not in func.__dict__
+
+
+def arg_info(func) -> tuple[list[str], set[str], bool]:
+    """(required argument names, every name it accepts by keyword, whether it takes **kwargs).
+
+    "Required" means no default and not positional-only. Plain functions are
+    read from their code object, several times faster than
+    ``inspect.signature`` and with the same answer; anything else (wrapped
+    functions, methods, objects with ``__signature__``) goes through inspect.
+    """
+    if _plain(func):
+        code = func.__code__
+        npos, nkw = code.co_argcount, code.co_kwonlyargcount
+        names = code.co_varnames
+        defaults = func.__defaults__ or ()
+        kwdefaults = func.__kwdefaults__ or {}
+        positional = names[code.co_posonlyargcount : npos]
+        kwonly = names[npos : npos + nkw]
+        required = list(names[code.co_posonlyargcount : npos - len(defaults)])
+        required += [n for n in kwonly if n not in kwdefaults]
+        return required, set(positional) | set(kwonly), bool(code.co_flags & _CO_VARKEYWORDS)
+    import inspect
+
+    params = inspect.signature(func).parameters.values()
+    by_keyword = (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    required = [p.name for p in params if p.kind in by_keyword and p.default is p.empty]
+    accepted = {p.name for p in params if p.kind in by_keyword}
+    return required, accepted, any(p.kind == p.VAR_KEYWORD for p in params)
+
+
+def _is_generator_function(func) -> bool:
+    if _plain(func):
+        return bool(func.__code__.co_flags & _CO_GENERATOR)
+    import inspect
+
+    return inspect.isgeneratorfunction(func)
 
 
 class FixtureError(Exception):
@@ -22,19 +69,13 @@ class FixtureDef:
         self.scope = spec.scope
         self.origin = origin
         self.resources = spec.resources
-        parameters = inspect.signature(func).parameters.values()
+        required, accepted, takes_kwargs = arg_info(func)
         # @ok.parametrize on the fixture: layers like a test's, values given by name.
         self.params = list(getattr(func, "__ok_params__", None) or ())
         self.param_names = {n for layer in self.params for n in layer[0]}
-        self.argnames = [
-            p.name
-            for p in parameters
-            if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) and p.default is p.empty
-        ]
+        self.argnames = required
         # Arguments that come from other fixtures (not this fixture's own params).
         self.fixture_args = [a for a in self.argnames if a not in self.param_names]
-        accepted = {p.name for p in parameters if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)}
-        takes_kwargs = any(p.kind == p.VAR_KEYWORD for p in parameters)
         self.bad_params = sorted(self.param_names - accepted) if not takes_kwargs else []
 
     def __repr__(self) -> str:
@@ -94,6 +135,9 @@ def tmp_path():
     """A fresh empty directory for each test, removed after the run."""
     global _tmp_root, _tmp_counter
     if _tmp_root is None:
+        import tempfile
+        from pathlib import Path
+
         _tmp_root = Path(tempfile.mkdtemp(prefix="ok-"))
     _tmp_counter += 1
     p = _tmp_root / str(_tmp_counter)
@@ -103,6 +147,8 @@ def tmp_path():
 
 def cleanup_tmp() -> None:
     if _tmp_root is not None:
+        import shutil
+
         shutil.rmtree(_tmp_root, ignore_errors=True)
 
 
@@ -299,7 +345,7 @@ def _value_key(value: Any) -> Any:
 
 
 def _start(fdef: FixtureDef, kwargs: dict[str, Any]) -> _Active:
-    if inspect.isgeneratorfunction(fdef.func):
+    if _is_generator_function(fdef.func):
         gen = fdef.func(**kwargs)
         try:
             value = next(gen)

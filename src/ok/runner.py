@@ -24,17 +24,14 @@ in Python by nature.
 
 from __future__ import annotations
 
-import multiprocessing as mp
-import multiprocessing.connection
 import os
-import pickle
-import queue
-import selectors
 import struct
 import sys
-import threading
 import time
-from multiprocessing.sharedctypes import RawArray
+
+# multiprocessing, queue, selectors and pickle cost ~20ms to import and only
+# parallel runs use them, so they're imported where they're first needed and
+# a -n 0 run doesn't pay for them.
 
 from ok.discover import iter_batches, iter_items
 from ok.execute import ERROR, FAILED, Executor
@@ -180,7 +177,7 @@ class _LaneSource:
                 try:
                     # Block only when nothing else can come.
                     work = self.lane.get() if self.tasks_done else self.lane.get_nowait()
-                except queue.Empty:
+                except _queue_empty():
                     pass
                 else:
                     if work is None:
@@ -190,7 +187,7 @@ class _LaneSource:
             if not self.tasks_done:
                 try:
                     work = self.tasks.get(timeout=None if self.lane_done else self.POLL)
-                except queue.Empty:
+                except _queue_empty():
                     continue
                 if work is None:
                     self.tasks_done = True
@@ -201,6 +198,12 @@ class _LaneSource:
 
 #: Bytes kept for the id of the test a worker is running.
 RUNNING_SIZE = 2048
+
+
+def _queue_empty():
+    import queue
+
+    return queue.Empty
 
 
 _HEADER = struct.Struct("!I")
@@ -216,12 +219,15 @@ class _Waiter:
 
     def __init__(self):
         self.keys: dict = {}  # handle -> data
+        import selectors
+
+        self.EVENT_READ = selectors.EVENT_READ
         self.sel = None if _WINDOWS else selectors.DefaultSelector()
 
     def add(self, handle, data) -> None:
         self.keys[handle] = data
         if self.sel is not None:
-            self.sel.register(handle, selectors.EVENT_READ, data)
+            self.sel.register(handle, self.EVENT_READ, data)
 
     def remove(self, handle) -> None:
         if self.keys.pop(handle, None) is not None and self.sel is not None:
@@ -231,7 +237,9 @@ class _Waiter:
         """The data of every handle that is ready."""
         if self.sel is not None:
             return [key.data for key, _ in self.sel.select(timeout)]
-        return [self.keys[h] for h in mp.connection.wait(list(self.keys), timeout)]
+        import multiprocessing.connection
+
+        return [self.keys[h] for h in multiprocessing.connection.wait(list(self.keys), timeout)]
 
     def close(self) -> None:
         if self.sel is not None:
@@ -249,14 +257,18 @@ class _Sender:
     """
 
     def __init__(self, conn):
+        import pickle
+
         self.conn = conn  # kept open for the worker's life
         self.fd = conn.fileno()
+        self.dumps = pickle.dumps
+        self.protocol = pickle.HIGHEST_PROTOCOL
 
     def send(self, msg) -> None:
         if _WINDOWS:  # pipe handles there aren't file descriptors
             self.conn.send(msg)
             return
-        data = pickle.dumps(msg, pickle.HIGHEST_PROTOCOL)
+        data = self.dumps(msg, self.protocol)
         view = memoryview(_HEADER.pack(len(data)) + data)
         while view:
             view = view[os.write(self.fd, view) :]
@@ -269,6 +281,9 @@ class _Inbox:
     """Main side of one worker's result pipe: read what's there, yield whole messages."""
 
     def __init__(self, conn):
+        import pickle
+
+        self.loads = pickle.loads
         self.conn = conn
         self.fd = conn.fileno()
         self.buf = bytearray()
@@ -308,7 +323,7 @@ class _Inbox:
             (n,) = _HEADER.unpack_from(buf, pos)
             if size - pos - 4 < n:
                 break
-            msgs.append(pickle.loads(buf[pos + 4 : pos + 4 + n]))
+            msgs.append(self.loads(buf[pos + 4 : pos + 4 + n]))
             pos += 4 + n
         del buf[:pos]
         return msgs
@@ -472,6 +487,9 @@ class _Feeder:
 
 
 def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
+    import multiprocessing as mp
+    from multiprocessing.sharedctypes import RawArray
+
     ctx = mp.get_context(_start_method())
     tasks = ctx.Queue()
     lane = ctx.Queue()  # tests that use a shared resource; only slot 0 reads it
