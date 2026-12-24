@@ -5,9 +5,7 @@ from __future__ import annotations
 import os
 import sys
 
-from ok.execute import ERROR, FAILED, PASSED, SKIPPED
-
-XFAILED, XPASSED = "xfailed", "xpassed"  # only from --pytest-compat
+from ok.execute import ERROR, FAILED, PASSED, SKIPPED, XFAILED, XPASSED
 CHARS = {PASSED: ".", FAILED: "F", ERROR: "E", SKIPPED: "s", XFAILED: "x", XPASSED: "X"}
 WORDS = {PASSED: "PASSED", FAILED: "FAILED", ERROR: "ERROR", SKIPPED: "SKIPPED", XFAILED: "XFAIL", XPASSED: "XPASS"}
 COLORS = {PASSED: "32", FAILED: "31", ERROR: "31", SKIPPED: "33", XFAILED: "33", XPASSED: "33"}
