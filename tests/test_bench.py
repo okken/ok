@@ -37,3 +37,55 @@ def test_compare_flags_only_real_slowdowns():
     # trivial: 50% and 100ms slower is flagged; startup: 10% but only 6ms is noise.
     assert len(problems) == 1
     assert problems[0].startswith("trivial: `new` took 300ms, 50% slower")
+
+
+def _bench_module():
+    sys.path.insert(0, os.path.dirname(BENCH))
+    try:
+        import bench
+    finally:
+        sys.path.remove(os.path.dirname(BENCH))
+    return bench
+
+
+def _fake_check(timings):
+    """Run `check` with measure() answering from `timings`, one list entry per call."""
+    bench = _bench_module()
+    calls = []
+
+    def fake_measure(commands, suites, paths, runs, verbose):
+        ok_s, pytest_s = timings[len(calls)]
+        calls.append((list(suites), runs))
+        return {s: {"ok -n 0": {"wall": ok_s, "first": None}, "pytest": {"wall": pytest_s, "first": None}}
+                for s in suites}
+
+    fakes = {
+        "measure": fake_measure,
+        "build_suites": lambda names, workdir: {},
+        "pytest_commands": lambda workers: [bench.Command("pytest", "pytest", [])],
+    }
+    saved = {name: getattr(bench, name) for name in fakes}
+    summary = os.environ.pop("GITHUB_STEP_SUMMARY", None)
+    try:
+        for name, fake in fakes.items():
+            setattr(bench, name, fake)
+        code = bench.main(["check", "--suites", "startup,trivial", "--runs", "3", "-n", "4"])
+    finally:
+        for name, real in saved.items():
+            setattr(bench, name, real)
+        if summary is not None:
+            os.environ["GITHUB_STEP_SUMMARY"] = summary
+    return code, calls
+
+
+def test_check_retimes_a_failing_suite_before_failing():
+    # First timing says ok is slower than pytest; the re-timing says it isn't.
+    code, calls = _fake_check([(0.5, 0.4), (0.3, 0.4)])
+    assert code == 0
+    assert calls == [(["startup", "trivial"], 3), (["startup", "trivial"], 6)]
+
+
+def test_check_fails_when_the_retiming_agrees():
+    code, calls = _fake_check([(0.5, 0.4), (0.5, 0.4)])
+    assert code == 1
+    assert len(calls) == 2

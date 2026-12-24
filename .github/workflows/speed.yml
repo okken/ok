@@ -1,0 +1,43 @@
+name: speed
+
+# Fails a pull request when ok gets slower than the branch it targets, or
+# slower than pytest. See "Speed checks" in the README.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: speed-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # bench.py checks out the base branch in a git worktree
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install ok, and pytest for the comparison
+        run: python -m pip install -e . pytest pytest-xdist
+      - name: ok's own tests
+        run: ok tests
+      - name: Speed check against the base branch and pytest
+        env:
+          BASE: ${{ github.event.pull_request.base.ref }}
+        run: |
+          # Compare with the base branch only when it holds the restarted ok
+          # (not the older pytest fork that main still is).
+          if git cat-file -e "origin/$BASE:bench/bench.py" 2>/dev/null; then
+            against=(--against "origin/$BASE" --max-slowdown 10)
+          else
+            echo "origin/$BASE has no bench/bench.py; comparing with pytest only"
+            against=()
+          fi
+          python bench/bench.py check "${against[@]}" --runs 7 --confirm 2 -v

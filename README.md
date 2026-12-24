@@ -468,6 +468,14 @@ runs interleaved, so the comparison holds up on a busy laptop. Differences
 under 10ms are ignored. `--suites startup,trivial --runs 3` makes it quicker.
 `table` takes a few minutes, mostly pytest on the 2ms tests.
 
+Every pull request runs the same check on GitHub Actions
+(`.github/workflows/speed.yml`), after ok's own tests: against the branch the
+pull request targets, allowing 10%, and against pytest. Shared runners have
+slow moments, so a suite that fails is timed again with twice the runs (up to
+twice) and the job fails only if it still fails. The job doesn't check the
+absolute budgets from the speed targets, because a runner's speed differs
+from the machine they were set on.
+
 `--against` takes any branch, tag or commit whose `src/ok` is this restarted
 ok (not the older pytest fork on `main` today). `--json FILE` saves the
 medians, for keeping a record.
