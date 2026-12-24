@@ -126,8 +126,8 @@ def test_both(foo, bar, foo__x, bar__x):
 
 * `foo__x` is read-only. To choose the values, parametrize `x` on the test;
   `@ok.parametrize("foo__x", ...)` is an error that says so.
-* It works when the test reaches `foo` through another fixture. Asking only
-  for `foo__x` runs the test once per value without setting `foo` up.
+* The test has to use `foo`, as an argument or through another fixture.
+  Asking for `foo__x` without `foo` is an error.
 * A misspelled `foo__y` stops with an error that lists `foo`'s params. A
   real fixture named `foo__x` wins over the lookup.
 

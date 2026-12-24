@@ -328,13 +328,8 @@ def _fixture_layers(func, argnames: list[str], available: dict[str, FixtureDef])
         fdef = available.get(name)
         if fdef is None:
             ref = param_ref(name, available)
-            if ref is not None:  # db__dialect: runs once per db value, without setting db up
-                if ref[0].name in test_names:
-                    raise FixtureError(
-                        f"{name!r} reads a param of fixture {ref[0].name!r}, but the test replaces "
-                        f"{ref[0].name!r} with its own parametrize"
-                    )
-                add_layers(ref[0])
+            if ref is not None:  # db__dialect: checked below, once the fixtures the test uses are known
+                refs.append((name, ref[0].name))
                 return
             problem = param_ref_problem(name, available)
             if problem:
@@ -344,8 +339,20 @@ def _fixture_layers(func, argnames: list[str], available: dict[str, FixtureDef])
             visit(arg)
         add_layers(fdef)
 
+    refs: list[tuple[str, str]] = []
     for n in argnames:
         visit(n)
+    for name, owner in refs:
+        if owner in test_names:
+            raise FixtureError(
+                f"{name!r} reads a param of fixture {owner!r}, but the test replaces "
+                f"{owner!r} with its own parametrize"
+            )
+        if owner not in layered:
+            raise FixtureError(
+                f"{name!r} reads the value fixture {owner!r} got, but this test doesn't use {owner!r}; "
+                f"add {owner!r} to the test's arguments or to a fixture it uses"
+            )
     return found
 
 
