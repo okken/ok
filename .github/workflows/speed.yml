@@ -41,3 +41,5 @@ jobs:
             against=()
           fi
           python bench/bench.py check "${against[@]}" --runs 7 --confirm 2 -v
+      - name: Crash stress (target 6)
+        run: python bench/crash_stress.py --runs 25
