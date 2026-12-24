@@ -15,8 +15,7 @@ import re
 import sys
 import time
 import traceback
-from contextlib import redirect_stderr, redirect_stdout
-from types import ModuleType
+from types import FunctionType, ModuleType
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -129,11 +128,7 @@ class Executor:
             yield self._result(item.nodeid, item, ERROR, start, longrepr=_format_exc(e, "import"))
             return
 
-        argnames = [
-            p.name
-            for p in inspect.signature(func).parameters.values()
-            if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) and p.default is p.empty
-        ]
+        argnames = _required_args(func)
         if self.resource_check:
             missed = _resources_used(func, argnames, available)
             if missed:
@@ -409,17 +404,47 @@ def _id_for(value: Any, index: int) -> str:
     return f"{type(value).__name__}{index}"
 
 
+def _required_args(func) -> list[str]:
+    """Names of the arguments a test must be given: no default, not positional-only.
+
+    Plain functions are read straight from their code object, which is several
+    times faster than ``inspect.signature`` and gives the same answer. Anything
+    else (wrapped functions, methods, objects with ``__signature__``) goes
+    through ``inspect``.
+    """
+    if type(func) is FunctionType and "__wrapped__" not in func.__dict__ and "__signature__" not in func.__dict__:
+        code = func.__code__
+        npos, nkw = code.co_argcount, code.co_kwonlyargcount
+        names = code.co_varnames
+        defaults = func.__defaults__ or ()
+        kwdefaults = func.__kwdefaults__ or {}
+        required = list(names[code.co_posonlyargcount : npos - len(defaults)])
+        required += [n for n in names[npos : npos + nkw] if n not in kwdefaults]
+        return required
+    return [
+        p.name
+        for p in inspect.signature(func).parameters.values()
+        if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) and p.default is p.empty
+    ]
+
+
 class _maybe_capture:
+    """Send print output (stdout and stderr) to ``buffer`` while a test runs."""
+
+    __slots__ = ("enabled", "buffer", "saved")
+
     def __init__(self, enabled: bool, buffer: io.StringIO):
-        self.stack = [redirect_stdout(buffer), redirect_stderr(buffer)] if enabled else []
+        self.enabled = enabled
+        self.buffer = buffer
 
     def __enter__(self):
-        for cm in self.stack:
-            cm.__enter__()
+        if self.enabled:
+            self.saved = (sys.stdout, sys.stderr)
+            sys.stdout = sys.stderr = self.buffer
 
     def __exit__(self, *exc):
-        for cm in reversed(self.stack):
-            cm.__exit__(*exc)
+        if self.enabled:
+            sys.stdout, sys.stderr = self.saved
         return False
 
 
