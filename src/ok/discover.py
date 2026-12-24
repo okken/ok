@@ -15,7 +15,7 @@ from __future__ import annotations
 import ast
 import fnmatch
 import os
-from typing import TYPE_CHECKING
+TYPE_CHECKING = False  # typing costs ~5ms to import; only type checkers need it
 
 if TYPE_CHECKING:
     from typing import Iterator

@@ -7,25 +7,25 @@ worker process. Results are plain dicts so they pickle cheaply.
 from __future__ import annotations
 
 import importlib.util
-import inspect
 import io
 import itertools
 import os
 import re
 import sys
 import time
-import traceback
-from types import FunctionType, ModuleType
-from typing import TYPE_CHECKING, Any
+from types import CoroutineType, ModuleType
+
+TYPE_CHECKING = False  # typing costs ~5ms to import; only type checkers need it
 
 if TYPE_CHECKING:
-    from typing import Iterator
+    from typing import Any, Iterator
 
 from ok import checks
 from ok.api import Skipped
 from ok.discover import Item
 from ok.fixtures import (
     BUILTINS,
+    arg_info,
     FixtureDef,
     FixtureError,
     FixtureManager,
@@ -172,7 +172,7 @@ class Executor:
             if outcome == PASSED:
                 try:
                     result = func(**kwargs)
-                    if inspect.iscoroutine(result):
+                    if isinstance(result, CoroutineType):
                         import asyncio  # imported lazily: it costs ~20ms at startup
 
                         asyncio.run(result)
@@ -405,27 +405,8 @@ def _id_for(value: Any, index: int) -> str:
 
 
 def _required_args(func) -> list[str]:
-    """Names of the arguments a test must be given: no default, not positional-only.
-
-    Plain functions are read straight from their code object, which is several
-    times faster than ``inspect.signature`` and gives the same answer. Anything
-    else (wrapped functions, methods, objects with ``__signature__``) goes
-    through ``inspect``.
-    """
-    if type(func) is FunctionType and "__wrapped__" not in func.__dict__ and "__signature__" not in func.__dict__:
-        code = func.__code__
-        npos, nkw = code.co_argcount, code.co_kwonlyargcount
-        names = code.co_varnames
-        defaults = func.__defaults__ or ()
-        kwdefaults = func.__kwdefaults__ or {}
-        required = list(names[code.co_posonlyargcount : npos - len(defaults)])
-        required += [n for n in names[npos : npos + nkw] if n not in kwdefaults]
-        return required
-    return [
-        p.name
-        for p in inspect.signature(func).parameters.values()
-        if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) and p.default is p.empty
-    ]
+    """Names of the arguments a test must be given: no default, not positional-only."""
+    return arg_info(func)[0]
 
 
 class _maybe_capture:
@@ -461,6 +442,8 @@ def _format_exc(exc: BaseException, when: str) -> str:
         if not tb.tb_frame.f_code.co_filename.startswith(_OK_DIR):
             frames.append(tb)
         tb = tb.tb_next
+    import traceback  # only when something failed
+
     lines = [f"[{when}]"]
     if frames:
         summary = traceback.StackSummary.extract((tb.tb_frame, tb.tb_lineno) for tb in frames)
