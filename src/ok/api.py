@@ -67,6 +67,10 @@ def fixture(
 def parametrize(argnames: str, values: Iterable[Any], *, ids: Iterable[str] | None = None):
     """Run a test once per value.
 
+    On a fixture, every test that uses the fixture (directly or through
+    another fixture) runs once per value, and the fixture gets the value as
+    an argument. A ``module`` or ``session`` fixture is set up once per value.
+
     ``argnames`` is a comma separated string. With one name, each value is
     used as-is; with several, each value is a tuple. A value can be wrapped
     in :func:`param` to give that case its own id or xfail mark. Stacking

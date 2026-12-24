@@ -129,12 +129,25 @@ def _scan(path: str) -> _FileInfo:
             name = _call_name(d)
             if name == "fixture":
                 has_module_fixture = has_module_fixture or _is_module_fixture(d)
-                fixtures[_fixture_name(d, node.name)] = (_argnames(node), _fixture_resources(d))
+                own = _param_names(node)  # a fixture's own params are values, not fixtures to follow
+                args = tuple(a for a in _argnames(node) if a not in own)
+                fixtures[_fixture_name(d, node.name)] = (args, _fixture_resources(d))
             elif name == "resource" and isinstance(d, ast.Call):
                 test_resources += tuple(_constant_names(a) for a in d.args) or (UNKNOWN,)
         if node.name.startswith("test"):
             tests.append(_Test(node.name, node.lineno, node, test_resources))
     return _FileInfo(tests, has_module_fixture, fixtures)
+
+
+def _param_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    """Names given by ``@ok.parametrize("a, b", ...)`` decorators whose names are a plain string."""
+    names: set[str] = set()
+    for d in node.decorator_list:
+        if _call_name(d) == "parametrize" and isinstance(d, ast.Call) and d.args:
+            first = d.args[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                names.update(n.strip() for n in first.value.split(",") if n.strip())
+    return names
 
 
 def _call_name(decorator: ast.expr) -> str | None:
