@@ -471,7 +471,7 @@ $ python bench/bench.py table --write               # refresh the "Rough numbers
 tests, 400 tests that each wait 10ms, 3,000 tests that each do 20µs of work)
 and takes about 2 minutes with `--against`. It also checks target 4 from the
 speed targets: with 4 workers, the suites whose tests do no work may take at
-most 15ms longer than with none (the cost of starting workers), the 20µs
+most 40ms longer than with none (the cost of starting workers), the 20µs
 suite must be faster with workers, and the waiting suite must finish in 1.15s. Both copies of ok run on the same machine in the same run, with
 runs interleaved, so the comparison holds up on a busy laptop. Differences
 under 10ms are ignored. `--suites startup,trivial --runs 3` makes it quicker.
