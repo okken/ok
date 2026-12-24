@@ -28,6 +28,7 @@ from ok.discover import Item
 from ok.fixtures import BUILTINS, FixtureDef, FixtureError, FixtureManager, cleanup_tmp, fixtures_in
 
 PASSED, FAILED, ERROR, SKIPPED = "passed", "failed", "error", "skipped"
+XFAILED, XPASSED = "xfailed", "xpassed"  # XPASSED only from --pytest-compat; ok's xfail is strict
 CONFTEST = "conftest.py"
 
 
@@ -136,6 +137,7 @@ class Executor:
         start = time.perf_counter()
         out = io.StringIO()
         outcome, longrepr = PASSED, ""
+        call_exc: BaseException | None = None
         checks.begin(self.root)
         with _maybe_capture(self.capture, out):
             # setup
@@ -158,7 +160,7 @@ class Executor:
                 except (KeyboardInterrupt, SystemExit):
                     raise
                 except BaseException as e:  # noqa: BLE001
-                    outcome, longrepr = FAILED, _format_exc(e, "call")
+                    outcome, longrepr, call_exc = FAILED, _format_exc(e, "call"), e
             # teardown
             errors = self.fixtures.finish("function")
             if errors and outcome in (PASSED, SKIPPED):
@@ -174,6 +176,9 @@ class Executor:
                 outcome = FAILED
             text = checks.format_failures(failed_checks)
             longrepr = f"{text}\n{longrepr}" if longrepr else text
+        xf = getattr(func, "__ok_xfail__", None)
+        if xf is not None:
+            outcome, longrepr = _apply_xfail(xf, outcome, longrepr, call_exc)
         return self._result(
             nodeid, item, outcome, start, longrepr=longrepr, output=out.getvalue(), checks=failed_checks
         )
@@ -196,6 +201,28 @@ class Executor:
         errors = [_format_exc(e, "teardown") for e in self.fixtures.finish_all()]
         cleanup_tmp()
         return errors
+
+
+def _apply_xfail(xf, outcome: str, longrepr: str, call_exc: BaseException | None) -> tuple[str, str]:
+    """ok's xfail is strict: a pass is a failure, and setup/teardown errors stay errors.
+
+    A failed test (an exception, or failed checks) is the expected failure,
+    unless ``raises`` is given and the test didn't raise one of those.
+    """
+    if outcome == PASSED:
+        return FAILED, f"[XPASS(strict)] expected to fail, but passed: {xf.reason}"
+    if outcome != FAILED:
+        return outcome, longrepr
+    if xf.raises is None or isinstance(call_exc, xf.raises):
+        return XFAILED, xf.reason
+    expected = _exc_names(xf.raises)
+    got = type(call_exc).__name__ if call_exc is not None else "failed checks and no exception"
+    return FAILED, f"[xfail] expected {expected} ({xf.reason}), got {got}\n{longrepr}"
+
+
+def _exc_names(raises) -> str:
+    types = raises if isinstance(raises, tuple) else (raises,)
+    return " or ".join(t.__name__ for t in types)
 
 
 def _resources_used(func, argnames: list[str], available: dict[str, FixtureDef]) -> dict[str, str]:

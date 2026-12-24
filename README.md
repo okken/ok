@@ -48,6 +48,11 @@ def test_positive(n):
 
 def test_later():
     ok.skip("not ready")
+
+
+@ok.xfail("rounding bug, issue 12")
+def test_rounding():
+    assert round(2.675, 2) == 2.68
 ```
 
 * Test files are `test_*.py` or `*_test.py`. Tests are top-level `test*`
@@ -63,6 +68,7 @@ def test_later():
 * Tests that share something with state can be kept from running at the same
   time; see [Shared resources](#shared-resources).
 * Built-in fixtures: `tmp_path`, `check`.
+* A test that is known to fail can say so; see [Expected failures](#expected-failures).
 * Failing asserts show the test's local variables, or explain themselves with
   `--assert=rewrite`; see [Failing asserts](#failing-asserts).
 
@@ -138,6 +144,40 @@ check failed: AssertionError
   calls `ok.skip()`.
 * The first 20 failed checks of a test are shown in full; the rest are counted.
   All of them are on the result, including results from worker processes.
+
+### Expected failures
+
+`@ok.xfail(reason)` marks a test that is known to fail. It still runs; a
+failure is reported as `xfailed` and doesn't fail the run.
+
+```python
+import sys
+
+import ok
+
+
+@ok.xfail("parser bug, issue 12", raises=KeyError)
+def test_parse_empty():
+    parse("")["name"]
+
+
+@ok.xfail("timezone bug", condition=sys.platform == "win32")
+def test_local_time():
+    ...
+```
+
+* It is strict: a test that passes is a failure (`[XPASS(strict)]`), so a
+  fixed bug can't hide behind an old mark. Take the mark off.
+* A reason is required. `raises=` (an exception class or a tuple) narrows the
+  expected failure; any other exception fails the test as usual.
+* `condition=` is a plain bool; when it's false the mark does nothing.
+* Failed soft checks count as the test failing, so they are the expected
+  failure too (but not when `raises=` is given and nothing was raised).
+* Errors in fixture setup or teardown stay errors, and `ok.skip()` still
+  skips. One mark per test; on a parametrized test it covers every case.
+* There's no `run=False` (use `ok.skip()`), no string conditions and no
+  `strict=False`. `pytest.mark.xfail` under `--pytest-compat` keeps pytest's
+  own rules, non-strict unless the suite sets `xfail_strict`.
 
 ### Shared resources
 
@@ -263,7 +303,11 @@ that would benefit, in order:
 2. **Result handling and reporting**: pickling results and printing is cheap
    now, but becomes noticeable at tens of thousands of tests per second.
 3. **Scheduling**: a Rust core could own the queue, worker pool and crash
-   handling, leaving Python to import modules ## Rough numbers
+   handling, leaving Python to import modules and call tests.
+
+Running tests, fixtures and imports stay in Python.
+
+## Rough numbers
 
 3,000 tests in 300 files (30 directories with the same ten file names), on a
 4-core Linux container, Python 3.13, pytest 9.2 with `--import-mode=importlib`
@@ -283,14 +327,11 @@ default), so this is not a fair fight, but it shows the effect of not
 collecting first. See [ok compared to pytest](docs/ok-vs-pytest.md) for
 timings on real projects' suites.
 
-s not a
-fair fight, but it shows the effect of not collecting first.
-
 ## Not done yet
 
 * Run-time parametrization driven by fixtures (a fixture deciding how many
   cases a test has).
-* Test classes, marks, `raises` (there is `check.raises`).
+* Test classes, custom marks, `raises` (there is `check.raises`).
 * Starting tests in the main process while workers spin up.
 * Tearing down a module fixture when its module is done, not when the worker
   ends.
