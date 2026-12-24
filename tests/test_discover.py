@@ -195,3 +195,25 @@ def test_a_kept_together_file_goes_to_the_resource_worker_whole(tmp_path):
     assert list((([i.name for i in w], r) for w, r in iter_batches([str(tmp_path)], root=str(tmp_path)))) == [
         (["test_one", "test_two"], True)
     ]
+
+
+def test_a_fixtures_own_params_are_not_followed_as_fixtures(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.fixture(resource="lab")
+        def channel():
+            return 1
+
+        @ok.fixture
+        @ok.parametrize("channel", [1, 2])
+        def reading(channel):
+            return channel
+
+        def test_reading(reading):
+            pass
+
+        def test_lab(channel):
+            pass
+    """})
+    assert _routed(tmp_path) == {"test_reading": False, "test_lab": True}

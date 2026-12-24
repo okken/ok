@@ -46,6 +46,7 @@ class Executor:
         self.fixtures = FixtureManager()
         self._modules: dict[str, ModuleType | BaseException] = {}
         self._available: dict[str, dict[str, FixtureDef]] = {}
+        self._layers: dict[tuple[str, str], list] = {}
         if rewrite:
             from ok import rewrite as _rewrite
 
@@ -130,7 +131,15 @@ class Executor:
                 yield self._result(item.nodeid, item, ERROR, start, longrepr=_missed_resource(missed))
                 return
         test_xfail = getattr(func, "__ok_xfail__", None)
-        for case_id, given, case_xfails in _cases(func):
+        try:
+            lkey = (item.path, item.name)
+            fixture_layers = self._layers.get(lkey)
+            if fixture_layers is None:
+                fixture_layers = self._layers[lkey] = _fixture_layers(func, argnames, available)
+        except FixtureError as e:
+            yield self._result(item.nodeid, item, ERROR, start, longrepr=f"[setup] {e}")
+            return
+        for case_id, given, fparams, case_xfails in _cases(func, fixture_layers):
             nodeid = item.nodeid + (f"[{case_id}]" if case_id else "")
             if len(case_xfails) > 1:
                 yield self._result(nodeid, item, ERROR, time.perf_counter(), longrepr=(
@@ -139,9 +148,9 @@ class Executor:
                 ))
                 continue
             xf = case_xfails[0] if case_xfails else test_xfail
-            yield self._call(item, nodeid, func, argnames, available, given, xf)
+            yield self._call(item, nodeid, func, argnames, available, given, xf, fparams)
 
-    def _call(self, item, nodeid, func, argnames, available, given, xf=None) -> dict:
+    def _call(self, item, nodeid, func, argnames, available, given, xf=None, fparams=None) -> dict:
         start = time.perf_counter()
         out = io.StringIO()
         outcome, longrepr = PASSED, ""
@@ -150,7 +159,7 @@ class Executor:
         with _maybe_capture(self.capture, out):
             # setup
             try:
-                kwargs = self.fixtures.resolve(argnames, available, item.path, given)
+                kwargs = self.fixtures.resolve(argnames, available, item.path, given, fparams)
             except Skipped as e:
                 outcome, longrepr = SKIPPED, str(e)
             except BaseException as e:  # noqa: BLE001
@@ -246,7 +255,7 @@ def _resources_used(func, argnames: list[str], available: dict[str, FixtureDef])
         seen.add(name)
         for r in fdef.resources:
             found.setdefault(r, f"fixture {name!r} from {fdef.origin}")
-        todo.extend(fdef.argnames)
+        todo.extend(fdef.fixture_args)
     return found
 
 
@@ -262,29 +271,91 @@ def _missed_resource(found: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
-def _cases(func) -> Iterator[tuple[str, dict[str, Any], list]]:
-    """(case id, parameter values, active xfail specs from ok.param) per case."""
-    layers = getattr(func, "__ok_params__", None)
-    if not layers:
-        yield "", {}, []
+def _fixture_layers(func, argnames: list[str], available: dict[str, FixtureDef]) -> list[tuple[str, tuple]]:
+    """(fixture name, parametrize layer) for the parametrized fixtures a test reaches, in the order reached.
+
+    A name the test parametrizes itself wins: a test param named like a fixture
+    replaces that fixture, and one named like a fixture's param replaces that
+    fixture's list of values for this test.
+    """
+    test_names = {n for layer in getattr(func, "__ok_params__", ()) for n in layer[0]}
+    found: list[tuple[str, tuple]] = []
+    seen: set[str] = set()
+
+    def visit(name: str) -> None:
+        if name in seen or name in test_names:
+            return
+        seen.add(name)
+        fdef = available.get(name)
+        if fdef is None:
+            return  # reported as "fixture not found" at setup
+        for arg in fdef.fixture_args:
+            visit(arg)
+        if fdef.bad_params:
+            raise FixtureError(
+                f"fixture {name!r} ({fdef.origin}) is parametrized on "
+                f"{', '.join(map(repr, fdef.bad_params))}, which it doesn't take as an argument"
+            )
+        for layer in fdef.params:
+            names = layer[0]
+            replaced = [n for n in names if n in test_names]
+            if not replaced:
+                found.append((name, layer))
+            elif len(replaced) < len(names):
+                raise FixtureError(
+                    f"the test parametrizes {', '.join(map(repr, replaced))}, which fixture {name!r} "
+                    f"sets together with {', '.join(repr(n) for n in names if n not in test_names)}; "
+                    "give all of those names in the test, or none"
+                )
+
+    for n in argnames:
+        visit(n)
+    return found
+
+
+def _options(names, rows, ids, extras) -> list[tuple[str, dict[str, Any], Any]]:
+    options = []
+    for i, (row, (own_id, xf)) in enumerate(zip(rows, extras)):
+        if own_id is not None:
+            label = own_id
+        elif ids and i < len(ids):
+            label = ids[i]
+        else:
+            label = "-".join(_id_for(v, i) for v in row)
+        options.append((label, dict(zip(names, row)), xf))
+    return options
+
+
+def _cases(func, fixture_layers=()) -> Iterator[tuple[str, dict[str, Any], dict[str, dict[str, Any]], list]]:
+    """(case id, test param values, fixture param values, active xfail specs from ok.param) per case.
+
+    Fixture params come first in the id and vary slowest, so the cases for
+    one fixture value run together: ``test_save[sqlite-1]``, ``test_save[sqlite-2]``.
+    """
+    layers = getattr(func, "__ok_params__", None) or []
+    if not layers and not fixture_layers:
+        yield "", {}, {}, []
         return
-    per_layer = []
-    for names, rows, ids, extras in layers:
-        options = []
-        for i, (row, (own_id, xf)) in enumerate(zip(rows, extras)):
-            if own_id is not None:
-                label = own_id
-            elif ids and i < len(ids):
-                label = ids[i]
-            else:
-                label = "-".join(_id_for(v, i) for v in row)
-            options.append((label, dict(zip(names, row)), xf))
-        per_layer.append(options)
-    for combo in itertools.product(*per_layer):
+    if not fixture_layers:  # the usual case: only the test's own params
+        for combo in itertools.product(*(_options(*layer) for layer in layers)):
+            given = {}
+            for _, values, _ in combo:
+                given.update(values)
+            yield "-".join(label for label, _, _ in combo), given, {}, [xf for _, _, xf in combo if xf is not None]
+        return
+    per_layer = [(fname, _options(*layer)) for fname, layer in fixture_layers]
+    per_layer += [(None, _options(*layer)) for layer in layers]
+    owners = [fname for fname, _ in per_layer]
+    for combo in itertools.product(*(options for _, options in per_layer)):
         given: dict[str, Any] = {}
-        for _, values, _ in combo:
-            given.update(values)
-        yield "-".join(label for label, _, _ in combo), given, [xf for _, _, xf in combo if xf is not None]
+        fparams: dict[str, dict[str, Any]] = {}
+        for owner, (_, values, _) in zip(owners, combo):
+            if owner is None:
+                given.update(values)
+            else:
+                fparams.setdefault(owner, {}).update(values)
+        label = "-".join(label for label, _, _ in combo)
+        yield label, given, fparams, [xf for _, _, xf in combo if xf is not None]
 
 
 def _id_for(value: Any, index: int) -> str:
