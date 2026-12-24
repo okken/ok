@@ -344,6 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--suites", default="startup,trivial,fixtures,waiting,work20",
                    help=f"comma-separated, from: {', '.join(SUITES)} (default: %(default)s)")
     c.add_argument("--no-pytest", action="store_true", help="skip the comparison with pytest")
+    c.add_argument("--no-targets", action="store_true", help="skip the target 4 rules (workers against none)")
     c.add_argument("--confirm", type=int, default=1, metavar="N",
                    help="before failing, time the failing suites again with twice the runs, up to N times; "
                    "fail only if they still fail (default: 1)")
@@ -401,7 +402,8 @@ def main(argv: list[str] | None = None) -> int:
                 found += compare(res, pairs, args.max_slowdown, 0.010, f", limit {args.max_slowdown:g}%")
             pairs = [("ok -n 0", "pytest"), (f"ok -n {args.workers}", f"pytest -n {args.workers}")]
             found += compare(res, pairs, 0.0, 0.0, "")
-            found += target4(res, args.workers)
+            if not args.no_targets:
+                found += target4(res, args.workers)
             return found
 
         report = [check_table(results, labels)]
