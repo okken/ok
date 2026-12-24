@@ -50,6 +50,39 @@ def fixtures_in(namespace: dict[str, Any], origin: str) -> dict[str, FixtureDef]
     return found
 
 
+def param_ref(name: str, available: dict[str, FixtureDef]) -> tuple[FixtureDef, str] | None:
+    """(fixture, param) for a ``fixture__param`` name like ``db__dialect``, else None.
+
+    A real fixture with that name wins. The split is tried at each ``__``.
+    """
+    if name in available:
+        return None
+    i = name.find("__", 1)
+    while i != -1:
+        fdef = available.get(name[:i])
+        if fdef is not None and name[i + 2 :] in fdef.param_names:
+            return fdef, name[i + 2 :]
+        i = name.find("__", i + 1)
+    return None
+
+
+def param_ref_problem(name: str, available: dict[str, FixtureDef]) -> str | None:
+    """Why a name that looks like ``fixture__param`` isn't one, or None if it doesn't look like one."""
+    if name in available:
+        return None
+    i = name.find("__", 1)
+    while i != -1:
+        prefix, param = name[:i], name[i + 2 :]
+        fdef = available.get(prefix)
+        if fdef is not None and param:
+            if fdef.param_names:
+                params = ", ".join(map(repr, sorted(fdef.param_names)))
+                return f"{name!r}: fixture {prefix!r} has no parametrized argument {param!r} (it has {params})"
+            return f"{name!r}: fixture {prefix!r} isn't parametrized, so there is no {param!r} to read"
+        i = name.find("__", i + 1)
+    return None
+
+
 # --- built-in fixtures ------------------------------------------------------
 
 _tmp_root: Path | None = None
@@ -154,7 +187,12 @@ class FixtureManager:
             while todo:
                 n = todo.pop()
                 d = available.get(n)
-                if n in seen or d is None:
+                if n in seen:
+                    continue
+                if d is None:
+                    ref = param_ref(n, available)
+                    if ref is not None and ref[0] not in closure:
+                        closure.append(ref[0])  # it reads db__dialect, so one instance per dialect
                     continue
                 seen.add(n)
                 if d.params:
@@ -183,6 +221,18 @@ class FixtureManager:
             raise FixtureError(f"fixture loop: {' -> '.join(stack + (name,))}")
         fdef = available.get(name)
         if fdef is None:
+            ref = param_ref(name, available)
+            if ref is not None:  # db__dialect: the value db was parametrized with, read-only
+                owner, param = ref
+                if owner.name in self._given:
+                    raise FixtureError(
+                        f"{name!r} reads a param of fixture {owner.name!r}, but the test replaces "
+                        f"{owner.name!r} with its own parametrize"
+                    )
+                return self._param_value(owner, param, function_cache)
+            problem = param_ref_problem(name, available)
+            if problem:
+                raise FixtureError(problem)
             known = ", ".join(sorted(available)) or "none"
             raise FixtureError(f"fixture {name!r} not found (available: {known})")
         if SCOPES.index(fdef.scope) < SCOPES.index(requester_scope):

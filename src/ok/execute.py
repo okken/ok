@@ -25,7 +25,16 @@ if TYPE_CHECKING:
 from ok import checks
 from ok.api import Skipped
 from ok.discover import Item
-from ok.fixtures import BUILTINS, FixtureDef, FixtureError, FixtureManager, cleanup_tmp, fixtures_in
+from ok.fixtures import (
+    BUILTINS,
+    FixtureDef,
+    FixtureError,
+    FixtureManager,
+    cleanup_tmp,
+    fixtures_in,
+    param_ref,
+    param_ref_problem,
+)
 
 PASSED, FAILED, ERROR, SKIPPED = "passed", "failed", "error", "skipped"
 XFAILED, XPASSED = "xfailed", "xpassed"  # XPASSED only from --pytest-compat; ok's xfail is strict
@@ -279,8 +288,38 @@ def _fixture_layers(func, argnames: list[str], available: dict[str, FixtureDef])
     fixture's list of values for this test.
     """
     test_names = {n for layer in getattr(func, "__ok_params__", ()) for n in layer[0]}
+    for n in test_names:
+        ref = param_ref(n, available)
+        if ref is not None:
+            owner, param = ref
+            raise FixtureError(
+                f"{n!r} is read-only: it shows the value fixture {owner.name!r} got for {param!r}. "
+                f"To choose the values, parametrize {param!r} on the test: @ok.parametrize({param!r}, [...])"
+            )
     found: list[tuple[str, tuple]] = []
     seen: set[str] = set()
+    layered: set[str] = set()
+
+    def add_layers(fdef: FixtureDef) -> None:
+        if fdef.name in layered:
+            return
+        layered.add(fdef.name)
+        if fdef.bad_params:
+            raise FixtureError(
+                f"fixture {fdef.name!r} ({fdef.origin}) is parametrized on "
+                f"{', '.join(map(repr, fdef.bad_params))}, which it doesn't take as an argument"
+            )
+        for layer in fdef.params:
+            names = layer[0]
+            replaced = [n for n in names if n in test_names]
+            if not replaced:
+                found.append((fdef.name, layer))
+            elif len(replaced) < len(names):
+                raise FixtureError(
+                    f"the test parametrizes {', '.join(map(repr, replaced))}, which fixture {fdef.name!r} "
+                    f"sets together with {', '.join(repr(n) for n in names if n not in test_names)}; "
+                    "give all of those names in the test, or none"
+                )
 
     def visit(name: str) -> None:
         if name in seen or name in test_names:
@@ -288,25 +327,22 @@ def _fixture_layers(func, argnames: list[str], available: dict[str, FixtureDef])
         seen.add(name)
         fdef = available.get(name)
         if fdef is None:
+            ref = param_ref(name, available)
+            if ref is not None:  # db__dialect: runs once per db value, without setting db up
+                if ref[0].name in test_names:
+                    raise FixtureError(
+                        f"{name!r} reads a param of fixture {ref[0].name!r}, but the test replaces "
+                        f"{ref[0].name!r} with its own parametrize"
+                    )
+                add_layers(ref[0])
+                return
+            problem = param_ref_problem(name, available)
+            if problem:
+                raise FixtureError(problem)
             return  # reported as "fixture not found" at setup
         for arg in fdef.fixture_args:
             visit(arg)
-        if fdef.bad_params:
-            raise FixtureError(
-                f"fixture {name!r} ({fdef.origin}) is parametrized on "
-                f"{', '.join(map(repr, fdef.bad_params))}, which it doesn't take as an argument"
-            )
-        for layer in fdef.params:
-            names = layer[0]
-            replaced = [n for n in names if n in test_names]
-            if not replaced:
-                found.append((name, layer))
-            elif len(replaced) < len(names):
-                raise FixtureError(
-                    f"the test parametrizes {', '.join(map(repr, replaced))}, which fixture {name!r} "
-                    f"sets together with {', '.join(repr(n) for n in names if n not in test_names)}; "
-                    "give all of those names in the test, or none"
-                )
+        add_layers(fdef)
 
     for n in argnames:
         visit(n)
