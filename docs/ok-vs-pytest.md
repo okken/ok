@@ -64,9 +64,9 @@ for `pytest.raises`, `approx` and the like
 | Fixtures | `@pytest.fixture`, scopes function, class, module, package, session; `params`, `autouse`, `request` | `@ok.fixture`, scopes function, module, session; `return` or `yield`; no `params`, `autouse` or `request` yet |
 | Session fixtures | Once per run (once per worker with xdist) | Once per worker; once per run if the fixture names a shared resource |
 | Module fixtures with workers | Torn down when the module is done | The file runs on one worker; torn down when the worker ends (for now) |
-| Parametrize | `@pytest.mark.parametrize`, expanded at collection, `pytest.param`, indirect | `@ok.parametrize(names, values, ids=)`, expanded when the test runs |
+| Parametrize | `@pytest.mark.parametrize`, expanded at collection, `pytest.param`, indirect | `@ok.parametrize(names, values, ids=)` and `ok.param(*values, id=, xfail=)`, expanded when the test runs; no indirect |
 | Skipping | `pytest.skip()`, `skip` and `skipif` marks | `ok.skip()` |
-| Expected failures | `xfail` mark, not strict by default; `raises`, `run`, string conditions | `@ok.xfail(reason, raises=, condition=)`: strict (a pass fails), reason required, bool condition only; setup errors stay errors |
+| Expected failures | `xfail` mark, not strict by default; `raises`, `run`, string conditions | `@ok.xfail(reason, raises=, condition=)`: strict (a pass fails), reason required, bool condition only; setup errors stay errors; per case with `ok.param(..., xfail=)` |
 | Expecting an exception | `pytest.raises` | Not yet as a hard assert; `check.raises` as a soft check |
 | Soft checks | pytest-check plugin | Built in: `check.equal(...)`, `with check:` |
 | Tests sharing a stateful resource | xdist's `--dist loadgroup` with `xdist_group` marks | `@ok.fixture(resource="db")` or `@ok.resource("db")`; those tests run one at a time, the rest in parallel |
