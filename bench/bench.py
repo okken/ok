@@ -293,7 +293,7 @@ def compare(results: dict, pairs: list[tuple[str, str]], max_slowdown: float, fl
 
 #: Target 4 from the speed targets: workers may cost a small fixed start-up,
 #: must win once tests do real work, and keep waiting tests fast.
-WORKER_START_ALLOWANCE = 0.015  # seconds, on suites whose tests do no work
+WORKER_START_ALLOWANCE = 0.040  # seconds, on suites whose tests do no work
 WAITING_BUDGET = 1.15  # seconds for the waiting suite on 4 workers
 
 

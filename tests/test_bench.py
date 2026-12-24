@@ -102,7 +102,7 @@ def test_target4_allows_a_small_start_up_cost_and_wants_a_win_on_real_work():
                   "work20": res(0.230, 0.160), "waiting": res(4.1, 1.10)}
     assert bench.target4(ok_results, 4) == []
 
-    bad = {"startup": res(0.050, 0.070), "trivial": res(0.160, 0.170),
+    bad = {"startup": res(0.050, 0.095), "trivial": res(0.160, 0.170),
            "work20": res(0.230, 0.240), "waiting": res(4.1, 1.30)}
     problems = bench.target4(bad, 4)
     assert [p.split(":")[0] for p in problems] == ["startup", "work20", "waiting"]
