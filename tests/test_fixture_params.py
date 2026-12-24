@@ -355,15 +355,12 @@ def test_read_each_fixtures_value_with_double_underscore(tmp_path, mode):
 
         def test_through_another_fixture(uses_bar, bar__x):
             assert uses_bar == {"bar": bar__x}
-
-        def test_value_only(foo__x):
-            assert foo__x in (1, 2)
     """})
     code, out = run_ok(tmp_path, mode, "-v")
     assert code == 0, out
-    for case in ["test_both[1-10]", "test_both[2-20]", "test_through_another_fixture[20]", "test_value_only[2]"]:
+    for case in ["test_both[1-10]", "test_both[2-20]", "test_through_another_fixture[20]"]:
         assert f"test_a.py::{case} PASSED" in out, case
-    assert "8 passed" in out
+    assert "6 passed" in out
 
 
 def test_double_underscore_value_follows_a_narrowing_test_param(tmp_path):
@@ -478,3 +475,39 @@ def test_a_real_fixture_with_a_double_underscore_name_wins(tmp_path):
     code, out = run_ok(tmp_path, "-n0", "-v")
     assert code == 0, out
     assert "test_a.py::test_it PASSED" in out
+
+
+@ok.parametrize("mode", MODES)
+def test_double_underscore_needs_the_test_to_use_the_fixture(tmp_path, mode):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.fixture
+        @ok.parametrize("x", [1, 2])
+        def foo(x):
+            return x
+
+        @ok.fixture
+        def uses_foo(foo):
+            return foo
+
+        @ok.fixture
+        def reads_foo(foo__x):
+            return foo__x
+
+        def test_value_only(foo__x):
+            pass
+
+        def test_through_a_reader(reads_foo):
+            pass
+
+        def test_reader_and_foo(reads_foo, uses_foo):
+            assert reads_foo == uses_foo
+    """})
+    code, out = run_ok(tmp_path, mode, "-v")
+    assert code == 1, out
+    assert "test_a.py::test_value_only ERROR" in out
+    assert "test_a.py::test_through_a_reader ERROR" in out
+    assert "'foo__x' reads the value fixture 'foo' got, but this test doesn't use 'foo'" in out
+    assert "test_a.py::test_reader_and_foo[1] PASSED" in out
+    assert "test_a.py::test_reader_and_foo[2] PASSED" in out
