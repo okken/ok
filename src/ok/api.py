@@ -1,4 +1,4 @@
-"""The small public API that test code uses: fixtures, parametrize, skip, resource."""
+"""The small public API that test code uses: fixtures, parametrize, skip, xfail, resource."""
 
 from __future__ import annotations
 
@@ -114,3 +114,58 @@ class Skipped(Exception):
 def skip(reason: str = "") -> None:
     """Skip the current test (or fixture setup) right now."""
     raise Skipped(reason)
+
+
+class XfailSpec:
+    __slots__ = ("reason", "raises")
+
+    def __init__(self, reason: str, raises: type[BaseException] | tuple[type[BaseException], ...] | None):
+        self.reason = reason
+        self.raises = raises
+
+
+def _is_exception_type(value: Any) -> bool:
+    return isinstance(value, type) and issubclass(value, BaseException)
+
+
+def xfail(
+    reason: str,
+    *,
+    raises: type[BaseException] | tuple[type[BaseException], ...] | None = None,
+    condition: bool = True,
+):
+    """Mark a test as expected to fail, for the given reason.
+
+    The test still runs. If it fails, it is reported as ``xfailed`` and
+    doesn't fail the run. If it passes, that is a failure: the bug may be
+    fixed, so the mark should come off.
+
+    ``raises`` (an exception class or a tuple of them) narrows what counts as
+    the expected failure; any other exception, or failed checks with no
+    exception, fail the test as usual. ``condition`` is a plain bool, like
+    ``sys.platform == "win32"``; when it is false the mark does nothing.
+
+    Errors in fixture setup or teardown are reported as errors, not hidden.
+    """
+    if callable(reason) and not isinstance(reason, str):
+        raise TypeError('xfail needs a reason: use @ok.xfail("why it fails")')
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError(f"xfail needs a reason, a non-empty string; got {reason!r}")
+    if raises is not None:
+        types = raises if isinstance(raises, tuple) else (raises,)
+        if not types or not all(_is_exception_type(t) for t in types):
+            raise TypeError(f"xfail(raises=...) takes an exception class or a tuple of them; got {raises!r}")
+    if isinstance(condition, str):
+        raise TypeError(
+            "xfail(condition=...) takes a bool, not a string; write the expression itself, "
+            "like condition=sys.platform == 'win32'"
+        )
+    active = bool(condition)
+
+    def mark(f: Callable) -> Callable:
+        if hasattr(f, "__ok_xfail__"):
+            raise ValueError(f"{getattr(f, '__name__', f)!r} already has @ok.xfail; use one mark per test")
+        f.__ok_xfail__ = XfailSpec(reason, raises) if active else None
+        return f
+
+    return mark
