@@ -68,7 +68,7 @@ for `pytest.raises`, `approx` and the like
 | A test that crashes the process | Ends the run (xdist restarts the worker) | Reported on that test; a new worker carries on |
 | Asserts | Plain `assert`, rewritten for detailed failure messages | Plain `assert`; failures show local variables, or pytest-style messages with `--assert=rewrite` |
 | Fixtures | `@pytest.fixture`, scopes function, class, module, package, session; `params`, `autouse`, `request` | `@ok.fixture`, scopes function, module, session; `return` or `yield`; no `autouse` or `request` yet |
-| Parametrized fixtures | `@pytest.fixture(params=[...])`, read with `request.param`; a different API from test parametrize | `@ok.parametrize` on the fixture, the same as on a test; the value arrives as an argument |
+| Parametrized fixtures | `@pytest.fixture(params=[...])`, read with `request.param`; a different API from test parametrize | `@ok.parametrize` on the fixture, the same as on a test; the value arrives as an argument, and a test can read it as `fixture__param` |
 | Session fixtures | Once per run (once per worker with xdist) | Once per worker; once per run if the fixture names a shared resource |
 | Module fixtures with workers | Torn down when the module is done | The file runs on one worker; torn down when the worker ends (for now) |
 | Parametrize | `@pytest.mark.parametrize`, expanded at collection, `pytest.param`, indirect | `@ok.parametrize(names, values, ids=)` and `ok.param(*values, id=, xfail=)`, expanded when the test runs; no indirect |
