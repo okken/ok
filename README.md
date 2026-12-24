@@ -109,11 +109,41 @@ That runs `test_save[sqlite-1]`, `test_save[sqlite-100]`,
   test, and so is a scoped fixture that depends on it. As with other module
   fixtures, each instance is torn down when the worker ends.
 * A fixture's params belong to that fixture. Two fixtures can use the same
-  name with different values; the test gets every combination.
+  name with different values; the test gets every combination. To make
+  them agree, see below.
 * A test that parametrizes the same name itself picks the values:
   `@ok.parametrize("dialect", ["sqlite"])` on a test runs it with only the
   sqlite `db`. A test param named like the fixture itself (`"db"`) replaces
   the fixture, as before.
+
+To have several fixtures share one value, parametrize a small fixture that
+holds just the value, and have the others take it as an argument. A test
+gets one instance of each fixture, so they always match:
+
+```python
+@ok.fixture
+@ok.parametrize("name", ["sqlite", "postgres"])
+def dialect(name):
+    return name
+
+
+@ok.fixture
+def db(dialect):
+    return connect_db(dialect)
+
+
+@ok.fixture
+def cache(dialect):
+    return connect_cache(dialect)
+
+
+def test_pair(db, cache):
+    ...
+```
+
+That runs `test_pair[sqlite]` and `test_pair[postgres]`, never a sqlite
+`db` with a postgres `cache`. If `db` and `cache` each parametrized
+`dialect` themselves, the test would get all four pairs.
 
 ### Failing asserts
 
