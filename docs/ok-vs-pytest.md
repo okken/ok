@@ -97,18 +97,21 @@ All timings are wall time on a 4-core Linux container with Python 3.13,
 pytest 9.2 and pytest-xdist, December 2026. Nothing has been timed on macOS
 or Windows yet.
 
-3,000 trivial tests (`def test_n(): pass`) in 300 files, best of 3:
+3,000 trivial tests (`def test_n(): pass`) in 300 files, median of 3,
+December 24 2026 (the README's table, made by `bench/bench.py table`):
 
 | | wall time |
 |---|---|
-| `ok -n 0` | 0.13s |
-| `ok -n 4` | 0.25s |
-| `pytest` | 1.46s |
-| `pytest -n 4` | 2.19s |
+| `ok -n 0` | 0.16s |
+| `ok -n 4` | 0.13s |
+| `pytest` | 1.40s |
+| `pytest -n 4` | 1.82s |
 
-With tests this small, starting workers costs more than it saves, for both
-tools. That is the one speed target ok doesn't meet yet: parallel runs of
-very fast tests.
+With tests this small, starting workers costs pytest more than it saves. ok
+sends fast tests to its workers in small groups and reads their results in
+bulk, so `-n 4` is the faster of its two here; with 30,000 trivial tests it
+takes 0.57s against 0.69s for `-n 0`. A run of a single test still pays about
+10ms to start the workers.
 
 Real projects' suites, run with `ok --pytest-compat` (each test gets the
 same outcome as under pytest; mean of 2 or 3 runs):
