@@ -1,4 +1,4 @@
-"""The small public API that test code uses: fixtures, parametrize, skip, xfail, resource."""
+"""The small public API that test code uses: fixtures, parametrize, param, skip, xfail, resource."""
 
 from __future__ import annotations
 
@@ -68,22 +68,30 @@ def parametrize(argnames: str, values: Iterable[Any], *, ids: Iterable[str] | No
     """Run a test once per value.
 
     ``argnames`` is a comma separated string. With one name, each value is
-    used as-is; with several, each value is a tuple. Stacking decorators gives
-    the cross product. Expansion happens when the test *runs*, in the worker,
+    used as-is; with several, each value is a tuple. A value can be wrapped
+    in :func:`param` to give that case its own id or xfail mark. Stacking
+    decorators gives the cross product. Expansion happens when the test *runs*, in the worker,
     not during discovery.
     """
     names = [n.strip() for n in argnames.split(",") if n.strip()]
-    values = list(values)
-    rows = [(v,) if len(names) == 1 else tuple(v) for v in values]
-    for row in rows:
+    rows, extras = [], []
+    for v in values:
+        if isinstance(v, Param):
+            row = v.values
+            extras.append((v.id, v.xfail))
+        else:
+            row = (v,) if len(names) == 1 else tuple(v)
+            extras.append((None, None))
         if len(row) != len(names):
             raise ValueError(f"parametrize({argnames!r}): {row!r} does not have {len(names)} values")
+        rows.append(row)
     id_list = list(ids) if ids is not None else None
 
     def mark(f: Callable) -> Callable:
         layers = list(getattr(f, "__ok_params__", []))
         # Decorators apply bottom-up; insert at the front so the top decorator varies slowest.
-        layers.insert(0, (names, rows, id_list))
+        # A layer is (names, rows, ids, extras); extras holds (id, XfailSpec | None) per row.
+        layers.insert(0, (names, rows, id_list, extras))
         f.__ok_params__ = layers
         return f
 
@@ -160,12 +168,55 @@ def xfail(
             "xfail(condition=...) takes a bool, not a string; write the expression itself, "
             "like condition=sys.platform == 'win32'"
         )
-    active = bool(condition)
+    return XfailMark(XfailSpec(reason, raises) if condition else None)
 
-    def mark(f: Callable) -> Callable:
+
+_make_xfail = xfail  # param() has an argument named xfail
+
+
+class XfailMark:
+    """What :func:`xfail` returns: a decorator for a test, or a value for ``param(xfail=...)``."""
+
+    __slots__ = ("spec",)
+
+    def __init__(self, spec: XfailSpec | None):
+        self.spec = spec  # None when the condition was false
+
+    def __call__(self, f: Callable) -> Callable:
         if hasattr(f, "__ok_xfail__"):
             raise ValueError(f"{getattr(f, '__name__', f)!r} already has @ok.xfail; use one mark per test")
-        f.__ok_xfail__ = XfailSpec(reason, raises) if active else None
+        f.__ok_xfail__ = self.spec
         return f
 
-    return mark
+
+class Param:
+    __slots__ = ("values", "id", "xfail")
+
+    def __init__(self, values: tuple, id: str | None, xfail: XfailSpec | None):
+        self.values = values
+        self.id = id
+        self.xfail = xfail
+
+    def __repr__(self) -> str:
+        return f"param{self.values!r}"
+
+
+def param(*values: Any, id: str | None = None, xfail: str | XfailMark | None = None) -> Param:
+    """One case for :func:`parametrize`, with its own id or xfail mark.
+
+    ``ok.param(1, 2)`` gives one value per name. ``xfail="reason"`` marks just
+    this case as expected to fail; ``xfail=ok.xfail("reason", raises=...,
+    condition=...)`` takes the full mark. A case's own mark replaces the
+    test's ``@ok.xfail`` for that case.
+    """
+    if id is not None and (not isinstance(id, str) or not id):
+        raise ValueError(f"param(id=...) takes a non-empty string; got {id!r}")
+    if xfail is None:
+        spec = None
+    elif isinstance(xfail, XfailMark):
+        spec = xfail.spec
+    elif isinstance(xfail, str):
+        spec = _make_xfail(xfail).spec
+    else:
+        raise TypeError(f'param(xfail=...) takes a reason or ok.xfail("reason", ...); got {xfail!r}')
+    return Param(values, id, spec)
