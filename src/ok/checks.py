@@ -25,11 +25,11 @@ import math
 import os
 import sys
 from _thread import allocate_lock
-from typing import TYPE_CHECKING, Any
+TYPE_CHECKING = False  # typing costs ~5ms to import; only type checkers need it
 
 if TYPE_CHECKING:
     from types import FrameType, TracebackType
-    from typing import Callable, Container, TypeVar
+    from typing import Any, Callable, Container, TypeVar
 
     F = TypeVar("F", bound=Callable[..., Any])
 
