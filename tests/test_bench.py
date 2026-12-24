@@ -7,7 +7,8 @@ BENCH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def test_bench_check_runs_and_prints_a_table():
     proc = subprocess.run(
-        [sys.executable, BENCH, "check", "--suites", "startup", "--runs", "1", "--no-pytest"],
+        # Timing rules can't hold while other tests run alongside; this only checks that check runs.
+        [sys.executable, BENCH, "check", "--suites", "startup", "--runs", "1", "--no-pytest", "--no-targets"],
         capture_output=True,
         text=True,
         timeout=120,
@@ -89,3 +90,19 @@ def test_check_fails_when_the_retiming_agrees():
     code, calls = _fake_check([(0.5, 0.4), (0.5, 0.4)])
     assert code == 1
     assert len(calls) == 2
+
+
+def test_target4_allows_a_small_start_up_cost_and_wants_a_win_on_real_work():
+    bench = _bench_module()
+
+    def res(serial, parallel):
+        return {"ok -n 0": {"wall": serial, "first": None}, "ok -n 4": {"wall": parallel, "first": None}}
+
+    ok_results = {"startup": res(0.050, 0.062), "trivial": res(0.160, 0.170),
+                  "work20": res(0.230, 0.160), "waiting": res(4.1, 1.10)}
+    assert bench.target4(ok_results, 4) == []
+
+    bad = {"startup": res(0.050, 0.095), "trivial": res(0.160, 0.170),
+           "work20": res(0.230, 0.240), "waiting": res(4.1, 1.30)}
+    problems = bench.target4(bad, 4)
+    assert [p.split(":")[0] for p in problems] == ["startup", "work20", "waiting"]
