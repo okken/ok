@@ -7,7 +7,8 @@ BENCH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def test_bench_check_runs_and_prints_a_table():
     proc = subprocess.run(
-        [sys.executable, BENCH, "check", "--suites", "startup", "--runs", "1", "--no-pytest"],
+        # Timing rules can't hold while other tests run alongside; this only checks that check runs.
+        [sys.executable, BENCH, "check", "--suites", "startup", "--runs", "1", "--no-pytest", "--no-targets"],
         capture_output=True,
         text=True,
         timeout=120,
