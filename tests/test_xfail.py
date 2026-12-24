@@ -245,3 +245,90 @@ def test_pytest_compat_keeps_each_marks_rules(tmp_path):
     assert "test_ok_xpass FAILED" in out
     assert "test_ok_xfail XFAIL" in out
     assert "test_ok_setup_error ERROR" in out
+
+
+@ok.parametrize("mode", MODES)
+def test_per_case_xfail(tmp_path, mode):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.parametrize("n, expected", [
+            (2, 4),
+            ok.param(3, 10, xfail="squares are off for 3"),
+            ok.param(4, 16, id="four"),
+            ok.param(5, 26, xfail=ok.xfail("bug 7", raises=AssertionError)),
+            ok.param(6, 36, xfail="fixed already"),
+            ok.param(7, 50, xfail=ok.xfail("windows only", condition=False)),
+        ])
+        def test_square(n, expected):
+            assert n * n == expected
+
+        @ok.parametrize("word", ["a", ok.param("b", xfail="not a bug")])
+        def test_single_name(word):
+            assert word == "a"
+    """})
+    code, out = run_ok(tmp_path, mode, "-v")
+    assert code == 1, out
+    assert "test_square[2-4] PASSED" in out
+    assert "test_square[3-10] XFAIL (squares are off for 3)" in out
+    assert "test_square[four] PASSED" in out
+    assert "test_square[5-26] XFAIL (bug 7)" in out
+    assert "test_square[6-36] FAILED" in out
+    assert "[XPASS(strict)] expected to fail, but passed: fixed already" in out
+    assert "test_square[7-50] FAILED" in out  # condition False: no mark
+    assert "test_single_name[a] PASSED" in out
+    assert "test_single_name[b] XFAIL (not a bug)" in out
+    assert "2 failed, 3 passed, 3 xfailed" in out
+
+
+def test_case_mark_replaces_the_tests_mark(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.xfail("all broken", raises=ZeroDivisionError)
+        @ok.parametrize("n", [0, ok.param(1, xfail="wrong answer"), ok.param(2, xfail=ok.xfail("off", condition=False))])
+        def test_div(n):
+            assert 1 / (n % 2) == 5
+    """})
+    code, out = run_ok(tmp_path, "-n0", "-v")
+    assert code == 0, out
+    assert "test_div[0] XFAIL (all broken)" in out
+    assert "test_div[1] XFAIL (wrong answer)" in out  # AssertionError is fine for the case's own mark
+    assert "test_div[2] XFAIL (all broken)" in out  # an inactive case mark leaves the test's mark
+
+
+def test_stacked_case_marks_are_an_error(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.parametrize("a", [ok.param(1, xfail="one")])
+        @ok.parametrize("b", [ok.param(2, xfail="two"), 3])
+        def test_two(a, b):
+            assert False
+    """})
+    code, out = run_ok(tmp_path, "-n0", "-v")
+    assert code == 1, out
+    assert "test_two[1-2] ERROR" in out
+    assert "more than one ok.param" in out
+    assert "test_two[1-3] XFAIL (one)" in out
+
+
+def test_param_checks_its_arguments():
+    for kwargs, text in [
+        ({"xfail": ""}, "needs a reason"),
+        ({"xfail": KeyError}, "takes a reason"),
+        ({"id": ""}, "non-empty string"),
+        ({"xfail": "r", "id": 3}, "non-empty string"),
+    ]:
+        try:
+            ok.param(1, **kwargs)
+        except (TypeError, ValueError) as e:
+            assert text in str(e), (kwargs, e)
+        else:
+            raise AssertionError(f"{kwargs} was accepted")
+    try:
+        ok.parametrize("a, b", [ok.param(1)])
+    except ValueError as e:
+        assert "does not have 2 values" in str(e)
+    else:
+        raise AssertionError("short param was accepted")
