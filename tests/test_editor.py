@@ -387,3 +387,130 @@ def test_a_plain_run_where_everything_is_deselected_still_exits_five(tmp_path):
     assert code == 5, out
     code, out = run_ok(tmp_path, "test_x.py::test_x")
     assert code == 0, out
+
+
+# --- the listing cache ------------------------------------------------------
+
+CACHED_SUITE = {
+    "helpers.py": "VALUES = [1, 2]\n",
+    "conftest.py": """
+        import ok
+
+        @ok.fixture
+        def thing():
+            return 1
+    """,
+    "test_c.py": """
+        import os
+        import ok
+        from helpers import VALUES
+
+        with open(os.path.join(os.path.dirname(__file__), "imports.log"), "a") as f:
+            f.write("test_c\\n")
+
+        @ok.parametrize("n", VALUES)
+        def test_n(n, thing):
+            pass
+
+        def test_plain():
+            pass
+    """,
+}
+
+
+def imports(tmp_path):
+    log = tmp_path / "imports.log"
+    return log.read_text().count("test_c") if log.exists() else 0
+
+
+def listed(tmp_path, *args):
+    code, events, err = ok_json(tmp_path, "--co", "--no-startup", *args)
+    assert by_event(events, "finish"), err
+    return code, events
+
+
+def test_listing_cache_skips_unchanged_files(tmp_path):
+    write(tmp_path, CACHED_SUITE)
+    first = [e for e in listed(tmp_path)[1] if e["event"] == "collected"]
+    assert imports(tmp_path) == 1
+    assert list((tmp_path / "__pycache__").glob("test_c.ok-list*.json"))
+    again = [e for e in listed(tmp_path)[1] if e["event"] == "collected"]
+    assert imports(tmp_path) == 1  # read from the cache, not imported
+    assert again == first
+    # plain --collect-only (no startup functions here) uses it too
+    code, out = run_ok(tmp_path, "--co")
+    assert code == 0 and "3 tests collected" in out and imports(tmp_path) == 1
+
+
+def test_listing_cache_notices_changes(tmp_path):
+    write(tmp_path, CACHED_SUITE)
+    listed(tmp_path)
+    # the test file itself
+    path = tmp_path / "test_c.py"
+    path.write_text(path.read_text() + "\ndef test_new():\n    pass\n")
+    ids = [e["id"] for e in listed(tmp_path)[1] if e["event"] == "collected"]
+    assert "test_c.py::test_new" in ids and imports(tmp_path) == 2
+    # a helper module the test file imports
+    (tmp_path / "helpers.py").write_text("VALUES = [1, 2, 3]\n")
+    ids = [e["id"] for e in listed(tmp_path)[1] if e["event"] == "collected"]
+    assert "test_c.py::test_n[3]" in ids and imports(tmp_path) == 3
+    # a conftest.py above it
+    (tmp_path / "conftest.py").write_text("import ok\n\n@ok.fixture\ndef thing():\n    return 2\n")
+    listed(tmp_path)
+    assert imports(tmp_path) == 4
+    listed(tmp_path)
+    assert imports(tmp_path) == 4
+
+
+def test_ids_and_keyword_work_from_the_cache(tmp_path):
+    write(tmp_path, CACHED_SUITE)
+    listed(tmp_path)
+    code, events = listed(
+        tmp_path, "test_c.py::test_n[2]", "test_c.py::test_n[9]", "test_c.py::test_gone",
+    )
+    assert imports(tmp_path) == 1
+    assert [e["id"] for e in by_event(events, "collected")] == ["test_c.py::test_n[2]"]
+    errors = {e["id"]: e["message"] for e in by_event(events, "error")}
+    assert "has no case [9]; its cases are: 1, 2" in errors["test_c.py::test_n[9]"]
+    assert "has no test named 'test_gone'" in errors["test_c.py::test_gone"]
+    code, events = listed(tmp_path, "-k", "plain")
+    assert [e["id"] for e in by_event(events, "collected")] == ["test_c.py::test_plain"]
+
+
+def test_files_with_errors_are_not_cached(tmp_path):
+    write(tmp_path, {"test_bad.py": "import not_yet_written\n\ndef test_x():\n    pass\n"})
+    code, events = listed(tmp_path)
+    assert code == 1 and by_event(events, "error")
+    write(tmp_path, {"not_yet_written.py": ""})
+    code, events = listed(tmp_path)
+    assert code == 0 and [e["id"] for e in by_event(events, "collected")] == ["test_bad.py::test_x"]
+
+
+def test_no_cache_when_startup_values_are_in_play(tmp_path):
+    write(tmp_path, {**CACHED_SUITE, "conftest.py": """
+        import ok
+
+        @ok.startup
+        def channels():
+            return 2
+
+        @ok.fixture
+        def thing():
+            return 1
+    """})
+    listed(tmp_path)
+    listed(tmp_path)
+    assert imports(tmp_path) == 1  # --no-startup: cached
+    run_ok(tmp_path, "--co")
+    run_ok(tmp_path, "--co")
+    assert imports(tmp_path) == 3  # startup ran: imported each time
+
+
+def test_no_cache_files_with_dont_write_bytecode(tmp_path):
+    write(tmp_path, CACHED_SUITE)
+    proc = subprocess.run(
+        [sys.executable, "-m", "ok", "--co", "--no-startup"], cwd=tmp_path, capture_output=True, text=True,
+        timeout=60, env={"NO_COLOR": "1", "PATH": "", "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not list(tmp_path.rglob("*.ok-list*.json"))
