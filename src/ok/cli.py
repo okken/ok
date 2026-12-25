@@ -42,6 +42,13 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="list the tests and cases a run would run, without running them",
     )
     p.add_argument(
+        "--no-startup",
+        dest="startup",
+        action="store_false",
+        help="with --collect-only: don't run @ok.startup functions; only_if conditions that need "
+        "their values are listed as unchecked",
+    )
+    p.add_argument(
         "--json",
         action="store_true",
         help="write JSON lines to stdout instead of the usual output, for editors "
@@ -81,6 +88,9 @@ def main(argv: list[str] | None = None) -> int:
             print("ok: test ids (path::name) don't work with --pytest-compat yet; give files or use -k", file=sys.stderr)
             return 4
         paths, select = _split_ids(paths)
+    if not args.startup and not args.collect_only:
+        print("ok: --no-startup only works with --collect-only; a run needs its startup values", file=sys.stderr)
+        return 4
     if args.compat:
         if args.collect_only:
             print("ok: --collect-only doesn't work with --pytest-compat yet", file=sys.stderr)
@@ -113,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.collect_only:
         from ok.collect import TextCollectReporter, collect
 
-        return collect(opts, reporter if args.json else TextCollectReporter()).exit_code
+        return collect(opts, reporter if args.json else TextCollectReporter(), startup=args.startup).exit_code
     return run(opts, reporter if args.json else Reporter(verbose=args.verbose)).exit_code
 
 

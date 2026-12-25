@@ -75,7 +75,7 @@ class JsonReporter:
 
     def collected(self, r: dict) -> None:
         self.emit("collected", **self._test_fields(r["nodeid"], r["path"], r["lineno"]),
-                  xfail=r["xfail"], deselected=r["deselected"])
+                  xfail=r["xfail"], deselected=r["deselected"], unchecked=r["unchecked"])
 
     def collect_error(self, r: dict) -> None:
         self.emit("error", **self._test_fields(r["nodeid"], r["path"], r["lineno"]),
