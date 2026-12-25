@@ -155,7 +155,7 @@ def only_if(condition: Callable[..., Any], *, reason: str | None = None):
 
     ``condition`` is a function (a lambda or a named one). Its arguments are
     filled by name from :func:`startup` values and from the case's
-    parametrize values: ``lambda instrument, ch: ch <= instrument.channels``.
+    parametrize values: ``lambda db_server, index: index in db_server.index_types``.
     ok calls it once per case, before setting up any fixture. When it returns
     something false, the case is *deselected*: counted in the summary, not
     run, and not a failure.
@@ -167,7 +167,7 @@ def only_if(condition: Callable[..., Any], *, reason: str | None = None):
     if not callable(condition):
         raise TypeError(
             "only_if takes a function that returns true to run, like "
-            f"@ok.only_if(lambda instrument: 'fft' in instrument.options); got {condition!r}"
+            f"@ok.only_if(lambda db_server: db_server.version >= (17,)); got {condition!r}"
         )
     if reason is not None and (not isinstance(reason, str) or not reason.strip()):
         raise ValueError(f"only_if(reason=...) takes a non-empty string; got {reason!r}")
