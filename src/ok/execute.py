@@ -37,7 +37,33 @@ from ok.fixtures import (
 
 PASSED, FAILED, ERROR, SKIPPED = "passed", "failed", "error", "skipped"
 XFAILED, XPASSED = "xfailed", "xpassed"  # XPASSED only from --pytest-compat; ok's xfail is strict
+DESELECTED = "deselected"  # an @ok.only_if condition was false; not run, not a failure
 CONFTEST = "conftest.py"
+
+#: Modules the main process already imported (the conftest.py files with
+#: @ok.startup), by path. Forked workers inherit them; an Executor uses them
+#: instead of running the file a second time.
+PRELOADED: dict[str, ModuleType] = {}
+
+
+def import_file(root: str, path: str, rewrite: bool) -> ModuleType:
+    """Import a test file or conftest.py under a name made from its path below ``root``."""
+    rel = os.path.relpath(path, root)
+    modname = "ok_tests." + re.sub(r"\W", "_", rel[:-3])
+    directory = os.path.dirname(path)
+    if directory not in sys.path:
+        sys.path.insert(0, directory)  # so tests can import helpers next to them
+    loader = None
+    if rewrite:
+        from ok.rewrite import RewritingLoader, should_rewrite
+
+        if should_rewrite(path):
+            loader = RewritingLoader(modname, path)
+    spec = importlib.util.spec_from_file_location(modname, path, loader=loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[modname] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 class Executor:
@@ -68,22 +94,8 @@ class Executor:
             raise cached
         if cached is not None:
             return cached
-        rel = os.path.relpath(path, self.root)
-        modname = "ok_tests." + re.sub(r"\W", "_", rel[:-3])
-        directory = os.path.dirname(path)
-        if directory not in sys.path:
-            sys.path.insert(0, directory)  # so tests can import helpers next to them
         try:
-            loader = None
-            if self.rewrite:
-                from ok.rewrite import RewritingLoader, should_rewrite
-
-                if should_rewrite(path):
-                    loader = RewritingLoader(modname, path)
-            spec = importlib.util.spec_from_file_location(modname, path, loader=loader)
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[modname] = module
-            spec.loader.exec_module(module)
+            module = PRELOADED.get(path) or import_file(self.root, path, self.rewrite)
         except BaseException as e:  # noqa: BLE001 - reported as an error for each test
             self._modules[path] = e
             raise
@@ -137,14 +149,24 @@ class Executor:
         test_xfail = getattr(func, "__ok_xfail__", None)
         try:
             lkey = (item.path, item.name)
-            fixture_layers = self._layers.get(lkey)
-            if fixture_layers is None:
-                fixture_layers = self._layers[lkey] = _fixture_layers(func, argnames, available)
+            cached = self._layers.get(lkey)
+            if cached is None:
+                cached = self._layers[lkey] = (
+                    _fixture_layers(func, argnames, available),
+                    _conditions(func, argnames, available),
+                )
+            fixture_layers, conditions = cached
         except FixtureError as e:
             yield self._result(item.nodeid, item, ERROR, start, longrepr=f"[setup] {e}")
             return
         for case_id, given, fparams, case_xfails in _cases(func, fixture_layers):
             nodeid = item.nodeid + (f"[{case_id}]" if case_id else "")
+            if conditions:
+                case_start = time.perf_counter()
+                dropped = _check_conditions(conditions, given, fparams, self.fixtures.startup_values)
+                if dropped is not None:
+                    yield self._result(nodeid, item, dropped[0], case_start, longrepr=dropped[1])
+                    continue
             if len(case_xfails) > 1:
                 yield self._result(nodeid, item, ERROR, time.perf_counter(), longrepr=(
                     "[setup] this case gets an xfail mark from more than one ok.param "
@@ -273,6 +295,107 @@ def _missed_resource(found: dict[str, str]) -> str:
     )
     lines.append("or add @ok.resource(...) to the test. With -n 0 every test runs one at a time.")
     return "\n".join(lines)
+
+
+class _Condition:
+    """An @ok.only_if condition a test reaches, with the names its function takes."""
+
+    __slots__ = ("spec", "owner", "argnames")
+
+    def __init__(self, spec, owner: FixtureDef | None):
+        self.spec = spec
+        self.owner = owner  # the fixture it is on, or None for the test's own
+        self.argnames = arg_info(spec.condition)[0]
+
+
+def _conditions(func, argnames: list[str], available: dict[str, FixtureDef]) -> list[_Condition]:
+    """The test's own only_if conditions, then those of the fixtures it reaches."""
+    found = [_Condition(c, None) for c in getattr(func, "__ok_only_if__", ())]
+    params = {n for layer in getattr(func, "__ok_params__", ()) for n in layer[0]}
+    seen: set[str] = set()
+    todo = [n for n in argnames if n not in params]
+    while todo:
+        name = todo.pop(0)
+        fdef = available.get(name)
+        if name in seen or fdef is None:
+            continue
+        seen.add(name)
+        found += [_Condition(c, fdef) for c in fdef.only_if]
+        todo.extend(n for n in fdef.fixture_args if n not in params)
+    return found
+
+
+def _check_conditions(conditions, given, fparams, startup) -> tuple[str, str] | None:
+    """(DESELECTED, reason) for the first false condition, (ERROR, text) for a bad one, else None."""
+    for cond in conditions:
+        owner = cond.owner
+        own = fparams.get(owner.name, {}) if owner is not None else {}
+        values = {}
+        for n in cond.argnames:
+            if n in own:
+                values[n] = own[n]
+            elif n in given and (owner is None or n in owner.param_names):
+                values[n] = given[n]
+            elif n in startup:
+                values[n] = startup[n]
+            else:
+                return ERROR, _bad_condition_arg(cond, n, given, own, startup)
+        try:
+            keep = cond.spec.condition(**values)
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException as e:  # noqa: BLE001
+            where = f" on fixture {owner.name!r}" if owner is not None else ""
+            return ERROR, _format_exc(e, f"only_if{where}")
+        if not keep:
+            reason = cond.spec.reason or _describe_condition(cond.spec.condition)
+            return DESELECTED, f"fixture {owner.name}: {reason}" if owner is not None else reason
+    return None
+
+
+def _bad_condition_arg(cond: _Condition, name: str, given, own, startup) -> str:
+    where = f"on fixture {cond.owner.name!r}" if cond.owner is not None else "on the test"
+    names = sorted(set(own) | (set(given) if cond.owner is None else set()) | set(startup))
+    known = ", ".join(map(repr, names)) or "none"
+    return (
+        f"[only_if] the condition {where} takes {name!r}, which is not a startup value or a "
+        f"parametrize value here (it can take: {known}). Conditions run before any fixture is set up."
+    )
+
+
+def _describe_condition(condition) -> str:
+    name = getattr(condition, "__name__", "")
+    if name and name != "<lambda>":
+        return f"{name}() is false"
+    try:
+        import inspect  # only when a case is deselected with no reason given
+
+        lines = inspect.getsourcelines(condition)[0]
+    except (OSError, TypeError):
+        return "its condition is false"
+    text = _lambda_text(lines[0]) if lines else ""
+    return f"false: {text}" if text else "its condition is false"
+
+
+def _lambda_text(line: str) -> str:
+    """The ``lambda ...: ...`` in a line of source, up to where its call's argument ends."""
+    start = line.find("lambda")
+    if start == -1:
+        return ""
+    depth, body = 0, False
+    for i in range(start, len(line)):
+        c = line[i]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth < 0:
+                return line[start:i].strip()
+        elif depth == 0 and c == ":":
+            body = True
+        elif depth == 0 and c == "," and body:
+            return line[start:i].strip()
+    return line[start:].strip()
 
 
 def _fixture_layers(func, argnames: list[str], available: dict[str, FixtureDef]) -> list[tuple[str, tuple]]:
