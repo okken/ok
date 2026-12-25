@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 from ok import checks
 from ok.api import Skipped
-from ok.discover import Item
+from ok.discover import NOT_FOUND, Item
 from ok.fixtures import (
     BUILTINS,
     arg_info,
@@ -77,6 +77,9 @@ class Executor:
         # True in workers that don't run resource tests: a test that turns out to
         # use a resource there is reported, not run alongside the others.
         self.resource_check = resource_check
+        # Called with each case's id just before it runs, when something wants
+        # to know (``ok --json``). None otherwise, so a normal run pays one check.
+        self.on_start = None
         self.fixtures = FixtureManager()
         self._modules: dict[str, ModuleType | BaseException] = {}
         self._available: dict[str, dict[str, FixtureDef]] = {}
@@ -130,6 +133,12 @@ class Executor:
     def run(self, item: Item) -> Iterator[dict]:
         """Run one item, yielding one result per parametrized case."""
         start = time.perf_counter()
+        if item.lineno == NOT_FOUND:
+            yield self._result(item.nodeid, item, ERROR, start, longrepr=(
+                f"[select] {item.relpath} has no test named {item.name!r}. ok runs top-level functions "
+                "whose names start with 'test'."
+            ))
+            return
         try:
             module = self._import(item.path)
             available = self._fixtures_for(item.path, module)
@@ -159,7 +168,13 @@ class Executor:
         except FixtureError as e:
             yield self._result(item.nodeid, item, ERROR, start, longrepr=f"[setup] {e}")
             return
+        wanted = item.cases
+        seen = []
         for case_id, given, fparams, case_xfails in _cases(func, fixture_layers):
+            if wanted is not None:
+                seen.append(case_id)
+                if case_id not in wanted:
+                    continue
             nodeid = item.nodeid + (f"[{case_id}]" if case_id else "")
             if conditions:
                 case_start = time.perf_counter()
@@ -174,7 +189,13 @@ class Executor:
                 ))
                 continue
             xf = case_xfails[0] if case_xfails else test_xfail
+            if self.on_start is not None:
+                self.on_start(nodeid)
             yield self._call(item, nodeid, func, argnames, available, given, xf, fparams)
+        if wanted is not None:
+            for case_id in sorted(wanted.difference(seen)):
+                yield self._result(f"{item.nodeid}[{case_id}]", item, ERROR, time.perf_counter(),
+                                   longrepr=_no_such_case(item, case_id, seen))
 
     def _call(self, item, nodeid, func, argnames, available, given, xf=None, fparams=None) -> dict:
         start = time.perf_counter()
@@ -243,6 +264,13 @@ class Executor:
         errors = [_format_exc(e, "teardown") for e in self.fixtures.finish_all()]
         cleanup_tmp()
         return errors
+
+
+def _no_such_case(item: Item, case_id: str, seen: list[str]) -> str:
+    if seen == [""]:
+        return f"[select] {item.nodeid} isn't parametrized, so it has no case [{case_id}]"
+    shown = ", ".join(seen[:20]) + (f", ... ({len(seen)} in all)" if len(seen) > 20 else "")
+    return f"[select] {item.nodeid} has no case [{case_id}]; its cases are: {shown or 'none'}"
 
 
 def _apply_xfail(xf, outcome: str, longrepr: str, call_exc: BaseException | None) -> tuple[str, str]:
