@@ -92,12 +92,28 @@ are 1-based; `null` means unknown. The `line` of a test is the line of its
 | `path`, `line` | where the test's `def` is |
 | `xfail` | the reason when the case is marked with `@ok.xfail` or `ok.param(..., xfail=)`, else `null` |
 | `deselected` | the reason when an `@ok.only_if` condition is false, so a run would skip it, else `null` |
+| `unchecked` | with `--no-startup`: the reasons of `only_if` conditions that weren't checked because they need a startup value. Empty otherwise |
 
 To list cases, ok has to import each test file and its `conftest.py`
 files, so module-level code runs, as with `pytest --collect-only`. No fixture
 is set up and no test runs. `@ok.startup` functions do run first, as they do
 before a run, because `only_if` conditions need their values. A suite whose
 startup code talks to hardware or a server will do that on every listing.
+
+To list without that, add `--no-startup`:
+
+```
+$ ok --collect-only --no-startup --json
+```
+
+Startup functions don't run. Conditions that take only parametrize values
+are still checked and fill in `deselected`. A condition that needs a startup
+value can't be checked, so the case is listed with `deselected: null` and
+the condition's reason in `unchecked`. An editor can show every case and
+let a run decide; see [Running tests that turn out to be
+deselected](#running-tests-that-turn-out-to-be-deselected). `--no-startup`
+is only for listing: a run always runs startup, and `ok --no-startup`
+without `--collect-only` stops with exit code 4.
 
 `error` is something that kept a test from being listed: a file that fails
 to import (one event per test in the file, so each can be marked), a fixture
@@ -150,9 +166,33 @@ process crashes, the test it was running gets an `error` result whose
 failing `@ok.startup` function (then no test runs), a session fixture whose
 teardown failed, or a worker that died between tests.
 
+### Running tests that turn out to be deselected
+
+An editor may run an id that an `only_if` condition drops once startup has
+run: a test listed with `--no-startup`, or one listed before the hardware
+or server changed. That is not an error. The case gets a `result` with
+outcome `deselected` and the condition's reason as `message`, the same as in
+any run, with no `started` before it. In the terminal, a run by id lists each
+deselected test with its reason, even without `-v`:
+
+```
+$ ok "tests/test_scope.py::test_channel_offset[3]"
+ok: running tests in tests/test_scope.py (8 workers)
+
+tests/test_scope.py::test_channel_offset[3] DESELECTED (channel not on this model)
+
+1 deselected in 0.04s
+```
+
+A run by id where everything was deselected exits with 0, since every id was
+found and answered. (A run of paths where nothing is left to run still exits
+with 5, "no tests".) When the listing and the run disagree on the reason, the
+run's is the one to show: it was checked with the startup values.
+
 `finish` is always last: `counts` by outcome, `duration` in seconds,
 `interrupted` (Ctrl-C), and `exit_code`. The process exit code is the same:
-0 all passed, 1 failures or errors, 2 interrupted, 4 usage error, 5 no tests.
+0 all passed, 1 failures or errors, 2 interrupted, 4 usage error, 5 no tests
+(see above for runs by id where everything was deselected).
 
 ### What isn't there yet
 

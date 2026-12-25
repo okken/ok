@@ -288,3 +288,102 @@ def test_ids_and_collect_only_refused_in_compat_mode(tmp_path):
     assert code == 4 and "don't work with --pytest-compat" in out
     code, out = run_ok(tmp_path, "--pytest-compat", "--co")
     assert code == 4 and "--collect-only doesn't work with --pytest-compat" in out
+
+
+STARTUP_SUITE = {
+    "conftest.py": """
+        import ok
+
+        @ok.startup
+        def scope():
+            print("asking the instrument")
+            return {"channels": 2}
+
+        @ok.fixture
+        @ok.only_if(lambda scope: scope["channels"] > 3, reason="needs 4 channels")
+        def wide(scope):
+            return scope
+    """,
+    "test_ch.py": """
+        import ok
+
+        @ok.parametrize("ch", [1, 2, 3])
+        @ok.only_if(lambda scope, ch: ch <= scope["channels"], reason="no such channel")
+        def test_ch(ch, scope):
+            pass
+
+        @ok.parametrize("n", [1, 2])
+        @ok.only_if(lambda n: n > 1, reason="too small")
+        def test_small(n):
+            pass
+
+        def test_wide(wide):
+            pass
+    """,
+}
+
+
+def test_collect_without_startup(tmp_path):
+    write(tmp_path, STARTUP_SUITE)
+    code, events, err = ok_json(tmp_path, "--co", "--no-startup")
+    assert code == 0, err
+    assert "asking the instrument" not in err
+    got = {e["id"]: (e["deselected"], e["unchecked"]) for e in by_event(events, "collected")}
+    assert got == {
+        "test_ch.py::test_ch[1]": (None, ["no such channel"]),
+        "test_ch.py::test_ch[2]": (None, ["no such channel"]),
+        "test_ch.py::test_ch[3]": (None, ["no such channel"]),
+        "test_ch.py::test_small[1]": ("too small", []),  # takes only a parametrize value: still checked
+        "test_ch.py::test_small[2]": (None, []),
+        "test_ch.py::test_wide": (None, ["fixture wide: needs 4 channels"]),
+    }
+    code, out = run_ok(tmp_path, "--co", "--no-startup")
+    assert "test_ch.py::test_ch[3] (only_if not checked: no such channel)" in out
+
+
+def test_no_startup_is_only_for_listing(tmp_path):
+    write(tmp_path, STARTUP_SUITE)
+    code, out = run_ok(tmp_path, "--no-startup")
+    assert code == 4 and "--no-startup only works with --collect-only" in out
+
+
+@ok.parametrize("mode", MODES)
+def test_running_ids_that_get_deselected(tmp_path, mode):
+    """An editor lists without startup, then runs ids that startup turns out to rule out."""
+    write(tmp_path, STARTUP_SUITE)
+    ids = ["test_ch.py::test_ch[3]", "test_ch.py::test_wide", "test_ch.py::test_small[1]"]
+    code, out = run_ok(tmp_path, mode, *ids)
+    assert code == 0, out
+    assert "3 deselected" in out
+    assert "test_ch.py::test_ch[3] DESELECTED (no such channel)" in out
+    assert "test_ch.py::test_wide DESELECTED (fixture wide: needs 4 channels)" in out
+    assert "test_ch.py::test_small[1] DESELECTED (too small)" in out
+
+    code, events, err = ok_json(tmp_path, mode, *ids)
+    assert code == 0, err
+    results = {e["id"]: (e["outcome"], e["message"]) for e in by_event(events, "result")}
+    assert results == {
+        "test_ch.py::test_ch[3]": ("deselected", "no such channel"),
+        "test_ch.py::test_wide": ("deselected", "fixture wide: needs 4 channels"),
+        "test_ch.py::test_small[1]": ("deselected", "too small"),
+    }
+    assert by_event(events, "started") == [] and by_event(events, "error") == []
+    assert events[-1]["exit_code"] == 0
+
+    # mixed with a test that runs, the run passes and both are reported
+    code, out = run_ok(tmp_path, mode, "test_ch.py::test_ch[1]", "test_ch.py::test_ch[3]")
+    assert code == 0 and "1 passed, 1 deselected" in out
+
+
+def test_a_plain_run_where_everything_is_deselected_still_exits_five(tmp_path):
+    write(tmp_path, {"test_x.py": """
+        import ok
+
+        @ok.only_if(lambda: False, reason="never")
+        def test_x():
+            pass
+    """})
+    code, out = run_ok(tmp_path)
+    assert code == 5, out
+    code, out = run_ok(tmp_path, "test_x.py::test_x")
+    assert code == 0, out
