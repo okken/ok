@@ -69,6 +69,8 @@ class FixtureDef:
         self.scope = spec.scope
         self.origin = origin
         self.resources = spec.resources
+        self.startup = spec.startup
+        self.only_if = getattr(func, "__ok_only_if__", ())
         required, accepted, takes_kwargs = arg_info(func)
         # @ok.parametrize on the fixture: layers like a test's, values given by name.
         self.params = list(getattr(func, "__ok_params__", None) or ())
@@ -191,6 +193,8 @@ class FixtureManager:
         self._closures: dict[tuple[int, int], tuple[list[FixtureDef], set[str]]] = {}
         self._fparams: dict[str, dict[str, Any]] = {}
         self._given: dict[str, Any] = {}
+        # Values of @ok.startup functions, run once in the main process (see _startup.py).
+        self.startup_values: dict[str, Any] = {}
 
     def resolve(
         self,
@@ -281,6 +285,10 @@ class FixtureManager:
                 raise FixtureError(problem)
             known = ", ".join(sorted(available)) or "none"
             raise FixtureError(f"fixture {name!r} not found (available: {known})")
+        if fdef.startup:
+            if fdef.name in self.startup_values:
+                return self.startup_values[fdef.name]
+            raise FixtureError(_startup_missing(fdef))
         if SCOPES.index(fdef.scope) < SCOPES.index(requester_scope):
             raise FixtureError(
                 f"{requester_scope}-scoped fixture {stack[-1]!r} cannot use {fdef.scope}-scoped fixture {name!r}"
@@ -333,6 +341,13 @@ class FixtureManager:
         for scope in reversed(SCOPES):
             errors += self.finish(scope)
         return errors
+
+
+def _startup_missing(fdef: FixtureDef) -> str:
+    return (
+        f"startup function {fdef.name!r} ({fdef.origin}) didn't run: @ok.startup works in a conftest.py "
+        "that covers the whole run, at the root or above the paths given to ok, and not with --pytest-compat"
+    )
 
 
 def _value_key(value: Any) -> Any:

@@ -5,10 +5,14 @@ from __future__ import annotations
 import os
 import sys
 
-from ok.execute import ERROR, FAILED, PASSED, SKIPPED, XFAILED, XPASSED
+from ok.execute import DESELECTED, ERROR, FAILED, PASSED, SKIPPED, XFAILED, XPASSED
 CHARS = {PASSED: ".", FAILED: "F", ERROR: "E", SKIPPED: "s", XFAILED: "x", XPASSED: "X"}
-WORDS = {PASSED: "PASSED", FAILED: "FAILED", ERROR: "ERROR", SKIPPED: "SKIPPED", XFAILED: "XFAIL", XPASSED: "XPASS"}
-COLORS = {PASSED: "32", FAILED: "31", ERROR: "31", SKIPPED: "33", XFAILED: "33", XPASSED: "33"}
+WORDS = {
+    PASSED: "PASSED", FAILED: "FAILED", ERROR: "ERROR", SKIPPED: "SKIPPED", XFAILED: "XFAIL", XPASSED: "XPASS",
+    DESELECTED: "DESELECTED",
+}
+COLORS = {PASSED: "32", FAILED: "31", ERROR: "31", SKIPPED: "33", XFAILED: "33", XPASSED: "33", DESELECTED: "33"}
+NOTED = (SKIPPED, XFAILED, XPASSED, DESELECTED)  # outcomes shown with their reason under -v
 
 
 class Reporter:
@@ -40,8 +44,10 @@ class Reporter:
         elif outcome in (SKIPPED, XFAILED, XPASSED):
             self.skips.append(r)
         if self.verbose:
-            extra = f" ({r['longrepr']})" if outcome in (SKIPPED, XFAILED, XPASSED) and r["longrepr"] else ""
+            extra = f" ({r['longrepr']})" if outcome in NOTED and r["longrepr"] else ""
             self.write(f"{r['nodeid']} {self._c(WORDS[outcome], outcome)}{extra}\n")
+        elif outcome == DESELECTED:
+            return  # no mark: deselected tests show only in the summary, as with pytest
         else:
             self.write(self._c(CHARS[outcome], outcome))
             self._column += 1
@@ -61,7 +67,7 @@ class Reporter:
             self.write(f"\nERROR at end of session\n{err}\n")
 
         parts = []
-        for outcome in (FAILED, ERROR, PASSED, SKIPPED, XFAILED, XPASSED):
+        for outcome in (FAILED, ERROR, PASSED, SKIPPED, XFAILED, XPASSED, DESELECTED):
             n = summary.counts.get(outcome, 0)
             if n:
                 parts.append(self._c(f"{n} {outcome}", outcome))

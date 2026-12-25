@@ -39,7 +39,7 @@ import time
 # first needed and a -n 0 run doesn't pay for them.
 
 from ok.discover import iter_batches, iter_items
-from ok.execute import ERROR, FAILED, Executor
+from ok.execute import DESELECTED, ERROR, FAILED, Executor
 
 
 class Options:
@@ -62,14 +62,20 @@ class Options:
         self.root = root or os.getcwd()
         self.compat = compat  # --pytest-compat: run pytest-style suites (see compat.py)
         self.rewrite = rewrite  # --assert=rewrite: explain failed asserts (see rewrite.py); on with --pytest-compat
+        self.startup: dict = {}  # values of @ok.startup functions, set by run() (see _startup.py)
 
 
-def _executor(root: str, capture: bool, compat: bool, worker: str = "main", rewrite: bool = False) -> Executor:
+def _executor(
+    root: str, capture: bool, compat: bool, worker: str = "main", rewrite: bool = False, startup=None
+) -> Executor:
     if compat:
         from ok.compat import CompatExecutor
 
         return CompatExecutor(root, capture=capture, worker=worker, rewrite=rewrite)
-    return Executor(root, capture=capture, worker=worker, rewrite=rewrite)
+    ex = Executor(root, capture=capture, worker=worker, rewrite=rewrite)
+    if startup:
+        ex.fixtures.startup_values = startup
+    return ex
 
 
 def _batches(opts: Options):
@@ -105,7 +111,7 @@ class Summary:
             return 2
         if self.counts.get(FAILED) or self.counts.get(ERROR) or self.session_errors:
             return 1
-        if self.total == 0:
+        if self.total == self.counts.get(DESELECTED, 0):
             return 5
         return 0
 
@@ -122,20 +128,37 @@ def run(opts: Options, reporter) -> Summary:
         return opts.exitfirst and r["outcome"] in (FAILED, ERROR)
 
     reporter.start(opts)
+    started = None
+    failed_start = False
     try:
-        if opts.workers <= 0:
+        if not opts.compat:
+            from ok._startup import StartupFailed, begin
+
+            try:
+                started = begin(opts.root, opts.paths, opts.rewrite)
+            except StartupFailed as e:
+                summary.session_errors.append(str(e))
+                failed_start = True  # run nothing
+            if started is not None:
+                opts.startup = started.values
+        if failed_start:
+            pass
+        elif opts.workers <= 0:
             _run_inline(opts, on_result, summary)
         else:
             _run_parallel(opts, on_result, summary)
     except KeyboardInterrupt:
         summary.interrupted = True
+    finally:
+        if started is not None:
+            summary.session_errors += started.finish()
     summary.duration = time.perf_counter() - t0
     reporter.finish(summary)
     return summary
 
 
 def _run_inline(opts: Options, on_result, summary: Summary) -> None:
-    ex = _executor(opts.root, opts.capture, opts.compat, rewrite=opts.rewrite)
+    ex = _executor(opts.root, opts.capture, opts.compat, rewrite=opts.rewrite, startup=opts.startup)
     try:
         for item in _items(opts):
             stop = False
@@ -358,7 +381,7 @@ def _read_running(slot) -> str | None:
 
 def _worker_main(
     wid: int, root: str, capture: bool, compat: bool, tasks, conn, stop, running,
-    first=None, lane=None, rewrite: bool = False,
+    first=None, lane=None, rewrite: bool = False, startup=None,
 ) -> None:
     # Before each test the worker writes its id into ``running``, shared
     # memory the main process reads only if the worker dies. That is how a
@@ -366,7 +389,7 @@ def _worker_main(
     # ``first`` is (work, from_lane): what was left of a crashed worker's file.
     sys.path.insert(0, root)
     conn = _Sender(conn)
-    ex = _executor(root, capture, compat, worker=f"w{wid}", rewrite=rewrite)
+    ex = _executor(root, capture, compat, worker=f"w{wid}", rewrite=rewrite, startup=startup)
     source = _LaneSource(tasks, lane) if lane is not None else _SharedSource(tasks)
     try:
         while not stop.is_set():
@@ -520,7 +543,7 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
         p, reader, running = pool.start(
             wid,
             (wid, opts.root, opts.capture, opts.compat, tasks, None, stop, None,
-             first, lane if slot == 0 else None, opts.rewrite),
+             first, lane if slot == 0 else None, opts.rewrite, opts.startup),
         )
         workers[wid] = _Worker(wid, p, reader, slot, running)
         if fed_all:

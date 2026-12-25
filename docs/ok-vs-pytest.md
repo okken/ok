@@ -77,9 +77,10 @@ for `pytest.raises`, `approx` and the like
 | Expecting an exception | `pytest.raises` | Not yet as a hard assert; `check.raises` as a soft check |
 | Soft checks | pytest-check plugin | Built in: `check.equal(...)`, `with check:` |
 | Tests sharing a stateful resource | xdist's `--dist loadgroup` with `xdist_group` marks | `@ok.fixture(resource="db")` or `@ok.resource("db")`; those tests run one at a time, the rest in parallel |
+| Checking the setup before tests run | A `pytest_sessionstart` or `pytest_configure` hook, then deselecting in `pytest_collection_modifyitems` | `@ok.startup` runs once before discovery and its value is a fixture; `@ok.only_if(condition)` on a test, fixture or case deselects it |
 | `async def` tests | With a plugin (pytest-asyncio, anyio) | Built in |
 | Test classes | Yes | Not yet (understood by `--pytest-compat`) |
-| Marks and `-m` | Custom marks, select with `-m` | No marks besides `@ok.xfail` and `@ok.resource` |
+| Marks and `-m` | Custom marks, select with `-m` | No marks besides `@ok.xfail`, `@ok.resource` and `@ok.only_if` |
 | Selecting by name | `-k` with `and` / `or` / `not` expressions | `-k` matches text in the test id |
 | Built-in fixtures | `tmp_path`, `monkeypatch`, `capsys`, `caplog`, `recwarn` and more | `tmp_path`, `check` |
 | Output capture | File-descriptor level by default; `-s` turns it off | Python-level `stdout`/`stderr`; `-s` turns it off |
