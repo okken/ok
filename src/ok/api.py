@@ -1,4 +1,5 @@
-"""The small public API that test code uses: fixtures, parametrize, param, skip, xfail, resource."""
+"""The small public API that test code uses: fixtures, parametrize, param, skip, xfail, resource,
+startup and only_if."""
 
 from __future__ import annotations
 
@@ -11,12 +12,13 @@ SCOPES = ("function", "module", "session")
 
 
 class FixtureSpec:
-    __slots__ = ("name", "scope", "resources")
+    __slots__ = ("name", "scope", "resources", "startup")
 
-    def __init__(self, name: str, scope: str, resources: tuple[str, ...] = ()):
+    def __init__(self, name: str, scope: str, resources: tuple[str, ...] = (), startup: bool = False):
         self.name = name
         self.scope = scope
         self.resources = resources
+        self.startup = startup  # made by @ok.startup: the value comes from the main process
 
 
 def _resource_names(value: str | Iterable[str] | None, where: str) -> tuple[str, ...]:
@@ -114,6 +116,65 @@ def resource(*names: str):
 
     def mark(f: Callable) -> Callable:
         f.__ok_resources__ = tuple(getattr(f, "__ok_resources__", ())) + resources
+        return f
+
+    return mark
+
+
+def startup(func: Callable | None = None, *, name: str | None = None):
+    """Run a function once, in the main process, before ok looks for tests or starts workers.
+
+    Put it in a ``conftest.py`` that covers the whole run (the one at the root,
+    or one above the paths given to ok). Its return value, or the value it
+    yields, becomes a fixture of the same name that every test, fixture and
+    :func:`only_if` condition can ask for, in every worker. Code after a
+    ``yield`` runs once the whole run is over.
+
+    Workers each get a copy of the value, so it must be plain data that
+    pickles (numbers, strings, sets, dicts, a ``SimpleNamespace``), not an
+    open connection. A startup function takes no arguments.
+    """
+
+    def mark(f: Callable) -> Callable:
+        f.__ok_fixture__ = FixtureSpec(name or f.__name__, "session", startup=True)
+        return f
+
+    return mark(func) if func is not None else mark
+
+
+class OnlyIf:
+    __slots__ = ("condition", "reason")
+
+    def __init__(self, condition: Callable, reason: str | None):
+        self.condition = condition
+        self.reason = reason
+
+
+def only_if(condition: Callable[..., Any], *, reason: str | None = None):
+    """Run a test, fixture or parametrized case only when ``condition`` is true.
+
+    ``condition`` is a function (a lambda or a named one). Its arguments are
+    filled by name from :func:`startup` values and from the case's
+    parametrize values: ``lambda instrument, ch: ch <= instrument.channels``.
+    ok calls it once per case, before setting up any fixture. When it returns
+    something false, the case is *deselected*: counted in the summary, not
+    run, and not a failure.
+
+    On a fixture, it applies to every test that uses the fixture, directly or
+    through another fixture, and it can also take the fixture's own
+    parametrize values. A condition that raises makes the test an error.
+    """
+    if not callable(condition):
+        raise TypeError(
+            "only_if takes a function that returns true to run, like "
+            f"@ok.only_if(lambda instrument: 'fft' in instrument.options); got {condition!r}"
+        )
+    if reason is not None and (not isinstance(reason, str) or not reason.strip()):
+        raise ValueError(f"only_if(reason=...) takes a non-empty string; got {reason!r}")
+    spec = OnlyIf(condition, reason)
+
+    def mark(f: Callable) -> Callable:
+        f.__ok_only_if__ = tuple(getattr(f, "__ok_only_if__", ())) + (spec,)
         return f
 
     return mark
