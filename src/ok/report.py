@@ -24,6 +24,8 @@ class Reporter:
         self.color = color
         self.problems: list[dict] = []
         self.skips: list[dict] = []
+        self.deselected: list[dict] = []  # kept only when tests were asked for by id
+        self.show_deselected = False
         self._column = 0
 
     def _c(self, text: str, outcome: str) -> str:
@@ -34,6 +36,8 @@ class Reporter:
         self.out.flush()
 
     def start(self, opts) -> None:
+        # Someone who asked for a test by id should see why it didn't run, not just a count.
+        self.show_deselected = bool(getattr(opts, "select", None)) and not self.verbose
         how = f"{opts.workers} workers" if opts.workers > 0 else "in process"
         self.write(f"ok: running tests in {' '.join(opts.paths)} ({how})\n")
 
@@ -47,6 +51,8 @@ class Reporter:
             extra = f" ({r['longrepr']})" if outcome in NOTED and r["longrepr"] else ""
             self.write(f"{r['nodeid']} {self._c(WORDS[outcome], outcome)}{extra}\n")
         elif outcome == DESELECTED:
+            if self.show_deselected:
+                self.deselected.append(r)
             return  # no mark: deselected tests show only in the summary, as with pytest
         else:
             self.write(self._c(CHARS[outcome], outcome))
@@ -65,6 +71,10 @@ class Reporter:
                 self.write(f"--- captured output ---\n{r['output'].rstrip()}\n")
         for err in summary.session_errors:
             self.write(f"\nERROR at end of session\n{err}\n")
+        if self.deselected:
+            self.write("\n")
+            for r in self.deselected:
+                self.write(f"{r['nodeid']} {self._c(WORDS[DESELECTED], DESELECTED)} ({r['longrepr']})\n")
 
         parts = []
         for outcome in (FAILED, ERROR, PASSED, SKIPPED, XFAILED, XPASSED, DESELECTED):
