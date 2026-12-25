@@ -24,16 +24,21 @@ SKIP_DIRS = {"__pycache__", "node_modules", "venv", "build", "dist", "site-packa
 FILE_PATTERNS = ("test_*.py", "*_test.py")
 
 
+#: ``Item.lineno`` of a test that was asked for by id but isn't in its file.
+NOT_FOUND = 0
+
+
 class Item:
     """One test function to run. Plain data, so it pickles cheaply to workers."""
 
-    __slots__ = ("path", "name", "lineno", "relpath")
+    __slots__ = ("path", "name", "lineno", "relpath", "cases")
 
-    def __init__(self, path: str, name: str, lineno: int, relpath: str):
+    def __init__(self, path: str, name: str, lineno: int, relpath: str, cases: frozenset | None = None):
         self.path = path  # absolute path of the test file
         self.name = name  # function name
-        self.lineno = lineno
+        self.lineno = lineno  # NOT_FOUND for a test asked for by id that the file doesn't have
         self.relpath = relpath  # path shown to the user
+        self.cases = cases  # case ids asked for by id (``test_x[a]``); None runs every case
 
     def __repr__(self) -> str:
         return f"Item({self.nodeid!r})"
@@ -41,6 +46,41 @@ class Item:
     @property
     def nodeid(self) -> str:
         return f"{self.relpath}::{self.name}"
+
+
+def split_nodeid(nodeid: str) -> tuple[str, str | None, str | None]:
+    """``("a/test_x.py", "test_y", "1-b")`` for ``a/test_x.py::test_y[1-b]``.
+
+    The name and case are None when the id doesn't have them. A case id is
+    everything between the first ``[`` after the name and the final ``]``, so
+    ids made from values with brackets or ``::`` in them still split right.
+    """
+    path, sep, rest = nodeid.partition("::")
+    if not sep:
+        return nodeid, None, None
+    name, bracket, case = rest.partition("[")
+    if bracket and case.endswith("]"):
+        return path, name, case[:-1]
+    return path, rest, None
+
+
+def _selected(path: str, tests: list, select: dict | None) -> list[tuple[str, int, frozenset | None]]:
+    """(name, lineno, cases) for the tests of one file, keeping only those asked for by id.
+
+    ``select`` maps an absolute file path to ``{test name: set of case ids or
+    None}``; a file not in it runs whole. A name asked for that the file
+    doesn't have still gets an entry (lineno ``NOT_FOUND``) so it is reported.
+    """
+    wanted = select.get(path) if select else None  # tests run in file order, not the order asked
+    if wanted is None:
+        return [(t.name, t.lineno, None) for t in tests]
+    picked = [(t.name, t.lineno, _frozen(wanted[t.name])) for t in tests if t.name in wanted]
+    found = {t.name for t in tests}
+    return picked + [(name, NOT_FOUND, _frozen(cases)) for name, cases in wanted.items() if name not in found]
+
+
+def _frozen(cases) -> frozenset | None:
+    return None if cases is None else frozenset(cases)
 
 
 def is_test_file(filename: str) -> bool:
@@ -238,19 +278,21 @@ def _conftests_between(root: str, directory: str) -> list[str]:
     return found
 
 
-def iter_items(paths: list[str], keyword: str | None = None, root: str | None = None) -> Iterator[Item]:
+def iter_items(
+    paths: list[str], keyword: str | None = None, root: str | None = None, select: dict | None = None
+) -> Iterator[Item]:
     root = root or os.getcwd()
     for path in iter_test_files(paths):
         rel = os.path.relpath(path, root)
-        for name, lineno in scan_file(path):
-            item = Item(path, name, lineno, rel)
+        for name, lineno, cases in _selected(path, _scan(path).tests, select):
+            item = Item(path, name, lineno, rel, cases)
             if keyword and keyword not in item.nodeid:
                 continue
             yield item
 
 
 def iter_batches(
-    paths: list[str], keyword: str | None = None, root: str | None = None
+    paths: list[str], keyword: str | None = None, root: str | None = None, select: dict | None = None
 ) -> Iterator[tuple[Item | list[Item], bool]]:
     """Yield ``(work, uses_resource)`` for workers.
 
@@ -263,6 +305,8 @@ def iter_batches(
     ``uses_resource`` is true when a test reaches a fixture declared with
     ``resource=`` (or is marked with ``ok.resource``). The runner sends that
     work to the one worker that runs resource tests, one at a time.
+
+    ``select`` keeps only the tests (and cases) asked for by id; see ``_selected``.
     """
     root = os.path.abspath(root or os.getcwd())
     by_dir: dict[str, tuple[bool, dict, bool]] = {}
@@ -284,6 +328,13 @@ def iter_batches(
         rel = os.path.relpath(path, root)
         info = _scan(path)
         tests = info.tests
+        if select and path in select:
+            by_name = {t.name: t for t in tests}
+            picked = _selected(path, tests, select)
+            tests = [by_name.get(n) or _Test(n, NOT_FOUND, None, ()) for n, _, _ in picked]
+            cases_for = {n: c for n, _, c in picked}
+        else:
+            cases_for = None
         if keyword:
             tests = [t for t in tests if keyword in f"{rel}::{t.name}"]
         if not tests:
@@ -293,7 +344,10 @@ def iter_batches(
         if info.has_resource or resource_in_conftest:
             fixtures = {**conftest_fixtures, **info.fixtures}
             uses = {t.name for t in tests if _test_resources(t, fixtures)}
-        items = [Item(path, t.name, t.lineno, rel) for t in tests]
+        if cases_for is None:
+            items = [Item(path, t.name, t.lineno, rel) for t in tests]
+        else:
+            items = [Item(path, t.name, t.lineno, rel, cases_for[t.name]) for t in tests]
         if info.has_module_fixture or module_in_conftest:
             yield items, bool(uses)
         else:

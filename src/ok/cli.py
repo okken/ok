@@ -12,8 +12,18 @@ from ok.runner import Options, run
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(prog="ok", description="Run tests. ok?")
-    p.add_argument("paths", nargs="*", default=["."], help="files or directories to search (default: .)")
+    p = argparse.ArgumentParser(
+        prog="ok",
+        description="Run tests. ok?",
+        fromfile_prefix_chars="@",
+        epilog="@FILE reads more arguments from FILE, one per line (handy for a long list of test ids).",
+    )
+    p.add_argument(
+        "paths",
+        nargs="*",
+        default=["."],
+        help="files or directories to search, or test ids like tests/test_x.py::test_y[case] (default: .)",
+    )
     p.add_argument(
         "-n",
         "--workers",
@@ -24,6 +34,19 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("-x", "--exitfirst", action="store_true", help="stop after the first failure")
     p.add_argument("-s", dest="capture", action="store_false", help="don't capture print output")
     p.add_argument("-v", "--verbose", action="store_true", help="one line per test")
+    p.add_argument(
+        "--collect-only",
+        "--co",
+        dest="collect_only",
+        action="store_true",
+        help="list the tests and cases a run would run, without running them",
+    )
+    p.add_argument(
+        "--json",
+        action="store_true",
+        help="write JSON lines to stdout instead of the usual output, for editors "
+        "(see docs/editor-integration.md)",
+    )
     p.add_argument(
         "--pytest-compat",
         dest="compat",
@@ -52,14 +75,25 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError:
             print(f"ok: -n expects a number or 'auto', got {args.workers!r}", file=sys.stderr)
             return 4
-    paths = args.paths
+    paths, select = args.paths, None
+    if any("::" in p for p in paths):
+        if args.compat:
+            print("ok: test ids (path::name) don't work with --pytest-compat yet; give files or use -k", file=sys.stderr)
+            return 4
+        paths, select = _split_ids(paths)
     if args.compat:
+        if args.collect_only:
+            print("ok: --collect-only doesn't work with --pytest-compat yet", file=sys.stderr)
+            return 4
         from ok.compat import compat_paths
 
         paths = compat_paths(paths, os.getcwd())
     for path in paths:
         if not os.path.exists(path):
             print(f"ok: no such file or directory: {path}", file=sys.stderr)
+            return 4
+        if select and os.path.abspath(path) in select and not os.path.isfile(path):
+            print(f"ok: {path} is not a file, so it can't have test ids", file=sys.stderr)
             return 4
     opts = Options(
         paths=paths,
@@ -69,8 +103,50 @@ def main(argv: list[str] | None = None) -> int:
         capture=args.capture,
         compat=args.compat,
         rewrite=args.assert_mode == "rewrite" if args.assert_mode else args.compat,
+        select=select,
+        report_starts=args.json and not args.collect_only,
     )
-    return run(opts, Reporter(verbose=args.verbose)).exit_code
+    if args.json:
+        from ok.jsonreport import JsonReporter
+
+        reporter = JsonReporter()
+    if args.collect_only:
+        from ok.collect import TextCollectReporter, collect
+
+        return collect(opts, reporter if args.json else TextCollectReporter()).exit_code
+    return run(opts, reporter if args.json else Reporter(verbose=args.verbose)).exit_code
+
+
+def _split_ids(args: list[str]) -> tuple[list[str], dict]:
+    """Paths to search, and the tests asked for by id in each file.
+
+    ``a.py::test_x[1]`` and ``a.py::test_x[2]`` run those two cases of one
+    test; ``a.py::test_x`` runs every case of it; ``a.py`` alone runs the
+    whole file, whatever ids name it too.
+    """
+    from ok.discover import split_nodeid
+
+    paths: list[str] = []
+    select: dict[str, dict[str, set | None]] = {}
+    whole: set[str] = set()
+    for arg in args:
+        path, name, case = split_nodeid(arg)
+        key = os.path.abspath(path)
+        if path not in paths:
+            paths.append(path)
+        if name is None:
+            whole.add(key)
+            continue
+        tests = select.setdefault(key, {})
+        if case is None:
+            tests[name] = None
+        elif name not in tests:
+            tests[name] = {case}
+        elif tests[name] is not None:
+            tests[name].add(case)
+    for key in whole:
+        select.pop(key, None)
+    return paths, select or None
 
 
 if __name__ == "__main__":

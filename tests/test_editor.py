@@ -1,0 +1,290 @@
+"""Test ids, ``--collect-only`` and ``--json``: what an editor integration drives ok with."""
+
+import json
+import subprocess
+import sys
+
+import ok
+
+from helpers import run_ok, write
+
+MODES = ["-n0", "-n2"]
+
+SUITE = {
+    "conftest.py": """
+        import ok
+
+        @ok.fixture
+        @ok.parametrize("dialect", ["sqlite", "pg"])
+        def db(dialect):
+            return dialect
+    """,
+    "test_a.py": """
+        import os
+        import ok
+        from ok import check
+
+        def test_pass():
+            print("hello")
+
+        def test_fail():
+            x = 3
+            assert x == 4
+
+        @ok.parametrize("n", [1, 2, ok.param(3, id="three", xfail="bug 3")])
+        def test_n(db, n):
+            assert n < 3
+
+        @ok.only_if(lambda n: n > 1, reason="too small")
+        @ok.parametrize("n", [1, 2])
+        def test_cond(n):
+            pass
+
+        def test_checks():
+            check.equal(1, 2)
+            assert 0, "boom"
+    """,
+}
+
+
+def ok_json(directory, *args):
+    """(exit code, events, stderr) for ``ok --json ...``."""
+    proc = subprocess.run(
+        [sys.executable, "-m", "ok", "--json", *args],
+        cwd=directory, capture_output=True, text=True, timeout=60,
+        env={"NO_COLOR": "1", "PATH": ""},
+    )
+    events = [json.loads(line) for line in proc.stdout.splitlines()]
+    return proc.returncode, events, proc.stderr
+
+
+def by_event(events, name):
+    return [e for e in events if e["event"] == name]
+
+
+def test_split_nodeid():
+    from ok.discover import split_nodeid
+
+    assert split_nodeid("a/test_x.py") == ("a/test_x.py", None, None)
+    assert split_nodeid("a/test_x.py::test_y") == ("a/test_x.py", "test_y", None)
+    assert split_nodeid("a/test_x.py::test_y[1-b]") == ("a/test_x.py", "test_y", "1-b")
+    assert split_nodeid("t.py::test_y[a::b[c]]") == ("t.py", "test_y", "a::b[c]")
+
+
+def test_collect_only_text(tmp_path):
+    write(tmp_path, SUITE)
+    code, out = run_ok(tmp_path, "--collect-only")
+    assert code == 0, out
+    assert "test_a.py::test_n[pg-three] (xfail: bug 3)" in out
+    assert "test_a.py::test_cond[1] (deselected: too small)" in out
+    assert "11 tests collected" in out
+    assert "hello" not in out  # nothing ran
+
+
+def test_collect_json(tmp_path):
+    write(tmp_path, SUITE)
+    code, events, err = ok_json(tmp_path, "--co")
+    assert code == 0, err
+    assert events[0]["event"] == "start" and events[0]["mode"] == "collect"
+    assert events[0]["format"] == 1 and events[0]["root"] == str(tmp_path)
+    tests = {e["id"]: e for e in by_event(events, "collected")}
+    assert len(tests) == 11
+    n = tests["test_a.py::test_n[sqlite-three]"]
+    assert n["test"] == "test_a.py::test_n" and n["case"] == "sqlite-three" and n["name"] == "test_n"
+    assert n["path"] == "test_a.py" and n["line"] == 14 and n["xfail"] == "bug 3"
+    assert tests["test_a.py::test_pass"]["case"] is None
+    assert tests["test_a.py::test_cond[1]"]["deselected"] == "too small"
+    assert tests["test_a.py::test_cond[2]"]["deselected"] is None
+    assert events[-1] == {**events[-1], "event": "finish", "collected": 11, "errors": 0, "exit_code": 0}
+
+
+def test_collect_reports_files_that_fail_to_import(tmp_path):
+    write(tmp_path, {
+        "test_good.py": "def test_ok(): pass\n",
+        "test_bad.py": "import nope_not_a_module\n\ndef test_x(): pass\n",
+    })
+    code, events, _ = ok_json(tmp_path, "--co")
+    assert code == 1
+    assert [e["id"] for e in by_event(events, "collected")] == ["test_good.py::test_ok"]
+    (error,) = by_event(events, "error")
+    assert error["id"] == "test_bad.py::test_x"
+    assert "ModuleNotFoundError" in error["message"]
+    assert events[-1]["errors"] == 1
+
+
+def test_collect_runs_startup_for_conditions(tmp_path):
+    write(tmp_path, {
+        "conftest.py": """
+            import ok
+
+            @ok.startup
+            def scope():
+                print("asking the instrument")
+                return {"channels": 2}
+        """,
+        "test_ch.py": """
+            import ok
+
+            @ok.parametrize("ch", [1, 2, 3])
+            @ok.only_if(lambda scope, ch: ch <= scope["channels"], reason="no such channel")
+            def test_ch(ch, scope):
+                pass
+        """,
+    })
+    code, events, err = ok_json(tmp_path, "--co")
+    assert code == 0, err
+    got = {e["case"]: e["deselected"] for e in by_event(events, "collected")}
+    assert got == {"1": None, "2": None, "3": "no such channel"}
+    assert "asking the instrument" in err  # stdout of startup code goes to stderr, not the stream
+
+
+@ok.parametrize("mode", MODES)
+def test_run_json(tmp_path, mode):
+    write(tmp_path, SUITE)
+    code, events, err = ok_json(tmp_path, mode)
+    assert code == 1, err
+    assert events[0]["event"] == "start" and events[0]["mode"] == "run"
+    results = {e["id"]: e for e in by_event(events, "result")}
+    started = [e["id"] for e in by_event(events, "started")]
+    assert set(results) == {e["id"] for e in ok_json(tmp_path, "--co")[1] if e["event"] == "collected"}
+    # every test that ran was started first; a deselected case isn't started
+    assert set(started) == set(results) - {"test_a.py::test_cond[1]"}
+    for e in events:
+        if e["event"] == "result" and e["id"] in started:
+            assert events.index(e) > started.index(e["id"])
+
+    passed = results["test_a.py::test_pass"]
+    assert passed["outcome"] == "passed" and passed["output"] == "hello\n" and passed["failures"] == []
+    assert passed["duration"] >= 0 and passed["worker"]
+
+    failed = results["test_a.py::test_fail"]
+    assert failed["outcome"] == "failed"
+    assert failed["failures"] == [{"message": "AssertionError\nlocals:\n    x = 3", "path": "test_a.py", "line": 11}]
+    assert "File" in failed["details"] and "File" not in failed["message"]
+
+    checks = results["test_a.py::test_checks"]
+    assert [(f["message"], f["line"]) for f in checks["failures"]] == [
+        ("check failed: 1 == 2", 23), ("AssertionError: boom", 24),
+    ]
+    assert results["test_a.py::test_n[pg-three]"]["outcome"] == "xfailed"
+    assert results["test_a.py::test_n[pg-three]"]["message"] == "bug 3"
+    assert results["test_a.py::test_cond[1]"] == {
+        **results["test_a.py::test_cond[1]"], "outcome": "deselected", "message": "too small", "case": "1",
+    }
+    finish = events[-1]
+    assert finish["event"] == "finish" and finish["exit_code"] == 1
+    assert finish["counts"] == {"passed": 6, "failed": 2, "xfailed": 2, "deselected": 1}
+
+
+@ok.parametrize("mode", MODES)
+def test_collected_ids_run_back_exactly(tmp_path, mode):
+    write(tmp_path, SUITE)
+    _, events, _ = ok_json(tmp_path, "--co")
+    picked = ["test_a.py::test_n[pg-1]", "test_a.py::test_n[sqlite-three]", "test_a.py::test_pass"]
+    assert set(picked) <= {e["id"] for e in events if e["event"] == "collected"}
+    code, events, err = ok_json(tmp_path, mode, *picked)
+    assert code == 0, err
+    assert sorted(e["id"] for e in by_event(events, "result")) == sorted(picked)
+
+
+@ok.parametrize("mode", MODES)
+def test_ids_from_a_file(tmp_path, mode):
+    write(tmp_path, SUITE)
+    (tmp_path / "ids.txt").write_text("test_a.py::test_n[pg-2]\ntest_a.py::test_cond\n")
+    code, out = run_ok(tmp_path, mode, "-v", "@ids.txt")
+    assert code == 0, out
+    assert "2 passed, 1 deselected" in out
+
+
+@ok.parametrize("mode", MODES)
+def test_ids_that_match_nothing_are_errors(tmp_path, mode):
+    write(tmp_path, SUITE)
+    code, out = run_ok(
+        tmp_path, mode, "test_a.py::test_nope", "test_a.py::test_pass[1]", "test_a.py::test_n[sqlite-9]",
+    )
+    assert code == 1
+    assert "3 error" in out
+    assert "test_a.py has no test named 'test_nope'" in out
+    assert "isn't parametrized, so it has no case [1]" in out
+    assert "has no case [sqlite-9]; its cases are: sqlite-1, sqlite-2, sqlite-three" in out
+
+
+def test_a_plain_path_wins_over_ids_in_it(tmp_path):
+    write(tmp_path, SUITE)
+    code, out = run_ok(tmp_path, "-n0", "test_a.py::test_pass", "test_a.py")
+    assert "2 failed, 6 passed" in out
+
+
+def test_ids_in_a_file_with_module_fixtures(tmp_path):
+    write(tmp_path, {"test_m.py": """
+        import ok
+
+        @ok.fixture(scope="module")
+        def thing():
+            return 1
+
+        def test_a(thing): pass
+        def test_b(thing): pass
+        def test_c(thing): pass
+    """})
+    code, out = run_ok(tmp_path, "-n2", "-v", "test_m.py::test_a", "test_m.py::test_c")
+    assert code == 0, out
+    assert "test_a PASSED" in out and "test_c PASSED" in out and "test_b" not in out
+
+
+@ok.parametrize("mode", MODES)
+def test_json_stream_survives_raw_stdout(tmp_path, mode):
+    write(tmp_path, {"test_raw.py": """
+        import os
+        import subprocess
+        import sys
+
+        def test_raw():
+            os.write(1, b"raw bytes on fd 1\\n")
+            subprocess.run([sys.executable, "-c", "print('from a subprocess')"])
+            print("plain print, not captured with -s")
+    """})
+    code, events, err = ok_json(tmp_path, mode, "-s")
+    assert code == 0, err
+    assert [e["outcome"] for e in by_event(events, "result")] == ["passed"]
+    assert "raw bytes on fd 1" in err and "from a subprocess" in err and "plain print" in err
+
+
+def test_json_reports_startup_failures(tmp_path):
+    write(tmp_path, {
+        "conftest.py": """
+            import ok
+
+            @ok.startup
+            def instrument():
+                raise RuntimeError("not plugged in")
+        """,
+        "test_x.py": "def test_x(): pass\n",
+    })
+    code, events, _ = ok_json(tmp_path)
+    assert code == 1
+    (error,) = by_event(events, "error")
+    assert error["id"] is None and "not plugged in" in error["message"]
+    assert by_event(events, "result") == []
+
+
+def test_message_drops_frames_and_carets():
+    from ok.jsonreport import _message
+
+    text = "\n".join([
+        "[call]",
+        '  File "/x/test_a.py", line 3, in test_a',
+        "    assert f(1) == 2",
+        "           ~^^^",
+        "AssertionError: assert 1 == 2",
+        " +  where 1 = f(1)",
+    ])
+    assert _message(text) == "AssertionError: assert 1 == 2\n +  where 1 = f(1)"
+
+
+def test_ids_and_collect_only_refused_in_compat_mode(tmp_path):
+    write(tmp_path, {"test_a.py": "def test_a(): pass\n"})
+    code, out = run_ok(tmp_path, "--pytest-compat", "test_a.py::test_a")
+    assert code == 4 and "don't work with --pytest-compat" in out
+    code, out = run_ok(tmp_path, "--pytest-compat", "--co")
+    assert code == 4 and "--collect-only doesn't work with --pytest-compat" in out
