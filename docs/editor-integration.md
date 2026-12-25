@@ -115,6 +115,50 @@ deselected](#running-tests-that-turn-out-to-be-deselected). `--no-startup`
 is only for listing: a run always runs startup, and `ok --no-startup`
 without `--collect-only` stops with exit code 4.
 
+#### How fast listing is, and the cache
+
+Listing is mostly Python importing test files and what they import, so ok
+keeps what it found for each test file in `__pycache__`, next to the file's
+`.pyc`, and reuses it while the file hasn't changed. A file read from the
+cache is neither parsed nor imported. An entry is used again only while
+these are unchanged (size and modification time):
+
+* the test file, and every `conftest.py` between it and the root;
+* the project's own modules (anything under the root that isn't installed in
+  a virtual environment, such as helper modules or the package under test
+  when it's installed from the checkout) that were imported by then. A
+  parametrize list built in a helper module is covered this way;
+* ok itself, the root, and the Python version.
+
+Files that failed to list aren't cached, so they are tried again next time.
+Nothing is cached when `@ok.startup` functions ran with values, since
+`only_if` conditions may depend on them: use `--no-startup` (or have no
+startup functions) to get the cache. Nothing is written when
+`PYTHONDONTWRITEBYTECODE` is set. To clear it, delete the `*.ok-list*.json`
+files in `__pycache__` (or the `__pycache__` directories).
+
+A change to an installed package doesn't clear the cache. If a listing
+looks out of date after upgrading a dependency, clear it.
+
+After listing, ok exits without Python's usual cleanup of every imported
+module, once all output is written; for a big suite that cleanup took about
+a third of a second. Runs exit normally.
+
+Rough numbers, from a 4-core Linux machine with Python 3.13:
+
+| suite | first listing | nothing changed | one test file changed |
+|---|---|---|---|
+| made-up ok suite, 300 files, 9,000 cases | 0.68 s | 0.09 s | 0.09 s |
+| Pydantic's tests, 261 files, 17,844 cases | 1.5 s (4.4 s with no `.pyc` files) | 0.23 s | 0.28 s |
+
+Pydantic's suite is pytest style, and `--collect-only` doesn't take
+`--pytest-compat` yet, so its row comes from a script that lists it the same
+way through this cache. pytest took 7.0 s to list it on the same machine. Changing a
+`conftest.py` or a module of the package under test relists everything
+below it.
+
+#### Errors
+
 `error` is something that kept a test from being listed: a file that fails
 to import (one event per test in the file, so each can be marked), a fixture
 problem, an `only_if` condition that raised, or an id that matches nothing.

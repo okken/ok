@@ -13,15 +13,19 @@ often and shouldn't reach a server or an instrument each time. Conditions
 that take only parametrize values are still checked; those that need a
 startup value are listed as unchecked, and a run decides them.
 
+What each file lists is cached (see ``listcache.py``) when no startup values
+are in play, so a file that hasn't changed is neither parsed nor imported.
+
 Each test case is passed to ``reporter.collected`` as a dict; problems that
 keep a test (or a whole file) from being listed go to ``reporter.collect_error``.
 """
 
 from __future__ import annotations
 
+import os
 import time
 
-from ok.discover import NOT_FOUND
+from ok.discover import NOT_FOUND, Item, _conftests_between, _scan, iter_test_files
 from ok.execute import (
     ERROR,
     _cases,
@@ -51,7 +55,8 @@ class Collection:
 
 def collect(opts, reporter, startup: bool = True) -> Collection:
     from ok._startup import StartupFailed, begin
-    from ok.runner import _executor, _items
+    from ok.listcache import ListCache
+    from ok.runner import _executor
 
     result = Collection()
     t0 = time.perf_counter()
@@ -65,8 +70,11 @@ def collect(opts, reporter, startup: bool = True) -> Collection:
         else:
             values = started.values if started is not None else None if not startup else {}
             ex = _executor(opts.root, capture=True, compat=False, rewrite=opts.rewrite, startup=values)
-            for item in _items(opts):
-                for kind, record in _expand(ex, item, values):
+            # Only cache when no startup value can change what a condition says.
+            cache = ListCache(opts.root, "skipped" if values is None else "none") if not values else None
+            root = os.path.abspath(opts.root)
+            for path in iter_test_files(opts.paths):
+                for kind, record in _list_file(ex, cache, root, path, values, opts):
                     if kind == "test":
                         result.count += 1
                         reporter.collected(record)
@@ -82,6 +90,57 @@ def collect(opts, reporter, startup: bool = True) -> Collection:
     return result
 
 
+def _list_file(ex, cache, root: str, path: str, startup, opts):
+    """("test" or "error", record) for one test file: from the cache, or by importing it."""
+    rel = os.path.relpath(path, root)
+    conftests = _conftests_between(root, os.path.dirname(path)) if cache is not None else []
+    entry = cache.load(path, conftests) if cache is not None else None
+    if entry is not None:
+        tests = [tuple(t) for t in entry["tests"]]
+        found = [("test", r) for r in entry["records"]]
+    else:
+        tests = [(t.name, t.lineno) for t in _scan(path).tests]
+        found = []
+        for name, lineno in tests:
+            found += _expand(ex, Item(path, name, lineno, rel), startup)
+        if cache is not None and all(kind == "test" for kind, _ in found):
+            cache.store(path, conftests, tests, [r for _, r in found])
+    return _filter(path, rel, tests, found, opts)
+
+
+def _filter(path: str, rel: str, tests: list, found: list, opts) -> list:
+    """Keep what -k and test ids ask for; an id that matches nothing becomes an error."""
+    keyword = opts.keyword
+    if keyword:
+        found = [(k, r) for k, r in found if keyword in f"{rel}::{r['name']}"]
+    wanted = opts.select.get(path) if opts.select else None
+    if wanted is None:
+        return found
+    kept = [
+        (k, r) for k, r in found
+        if r["name"] in wanted and (wanted[r["name"]] is None or k == "error" or (r["case"] or "") in wanted[r["name"]])
+    ]
+    lines = dict(tests)
+    for name, cases in wanted.items():
+        item = Item(path, name, lines.get(name, NOT_FOUND), rel)
+        if keyword and keyword not in item.nodeid:
+            continue
+        if name not in lines:
+            kept.append(("error", _record(item, item.nodeid, None, longrepr=(
+                f"[select] {rel} has no test named {name!r}. ok runs top-level functions "
+                "whose names start with 'test'."
+            ))))
+            continue
+        own = [(k, r) for k, r in found if r["name"] == name]
+        if cases is None or any(k == "error" and r["case"] is None for k, r in own):
+            continue  # every case, or the whole test already failed to list
+        seen = [r["case"] or "" for k, r in own if k == "test"]
+        for case_id in sorted(set(cases).difference(seen)):
+            kept.append(("error", _record(item, f"{item.nodeid}[{case_id}]", case_id,
+                                          longrepr=_no_such_case(item, case_id, seen))))
+    return kept
+
+
 def _record(item, nodeid: str, case: str | None, **extra) -> dict:
     return {"nodeid": nodeid, "path": item.relpath, "lineno": item.lineno, "name": item.name, "case": case, **extra}
 
@@ -92,12 +151,6 @@ def _expand(ex, item, startup):
     ``startup`` is None when startup functions were skipped: conditions that
     need one of their values are then left unchecked and named in the record.
     """
-    if item.lineno == NOT_FOUND:
-        yield "error", _record(item, item.nodeid, None, longrepr=(
-            f"[select] {item.relpath} has no test named {item.name!r}. ok runs top-level functions "
-            "whose names start with 'test'."
-        ))
-        return
     try:
         module = ex._import(item.path)
         available = ex._fixtures_for(item.path, module)
@@ -117,12 +170,7 @@ def _expand(ex, item, startup):
         yield "error", _record(item, item.nodeid, None, longrepr=f"[setup] {e}")
         return
     test_xfail = getattr(func, "__ok_xfail__", None)
-    wanted = item.cases
-    seen = []
     for case_id, given, fparams, case_xfails in _cases(func, layers):
-        seen.append(case_id)
-        if wanted is not None and case_id not in wanted:
-            continue
         nodeid = item.nodeid + (f"[{case_id}]" if case_id else "")
         case = case_id if case_id else None
         deselected = None
@@ -147,10 +195,6 @@ def _expand(ex, item, startup):
             item, nodeid, case, xfail=xf.reason if xf is not None else None, deselected=deselected,
             unchecked=[] if deselected else [_reason(c) for c in unchecked],
         )
-    if wanted is not None:
-        for case_id in sorted(wanted.difference(seen)):
-            yield "error", _record(item, f"{item.nodeid}[{case_id}]", case_id,
-                                   longrepr=_no_such_case(item, case_id, seen))
 
 
 def _split_unchecked(conditions, given, fparams) -> tuple[list, list]:

@@ -123,8 +123,27 @@ def main(argv: list[str] | None = None) -> int:
     if args.collect_only:
         from ok.collect import TextCollectReporter, collect
 
-        return collect(opts, reporter if args.json else TextCollectReporter(), startup=args.startup).exit_code
+        code = collect(opts, reporter if args.json else TextCollectReporter(), startup=args.startup).exit_code
+        if argv is None:  # run as a program, not called from Python
+            _exit_now(code)
+        return code
     return run(opts, reporter if args.json else Reporter(verbose=args.verbose)).exit_code
+
+
+def _exit_now(code: int) -> None:
+    """Exit without Python's own cleanup, which takes a noticeable part of a listing.
+
+    Listing imports every test module and all they import; tearing those
+    down at exit can take a third of a second and does nothing useful, as
+    every result is already written. Output is flushed first. Runs don't use
+    this: atexit handlers there (coverage, for one) have work to do.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (OSError, ValueError):
+            pass
+    os._exit(code)
 
 
 def _split_ids(args: list[str]) -> tuple[list[str], dict]:
