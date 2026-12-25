@@ -107,6 +107,8 @@ class Summary:
         self.duration = 0.0
         self.session_errors: list[str] = []
         self.interrupted = False
+        # Tests were asked for by id: an @ok.only_if condition dropping them is an answer, not "no tests".
+        self.by_id = False
 
     @property
     def total(self) -> int:
@@ -118,13 +120,14 @@ class Summary:
             return 2
         if self.counts.get(FAILED) or self.counts.get(ERROR) or self.session_errors:
             return 1
-        if self.total == self.counts.get(DESELECTED, 0):
+        if self.total == 0 or (self.total == self.counts.get(DESELECTED, 0) and not self.by_id):
             return 5
         return 0
 
 
 def run(opts: Options, reporter) -> Summary:
     summary = Summary()
+    summary.by_id = bool(opts.select)
     t0 = time.perf_counter()
 
     def on_result(r: dict) -> bool:
