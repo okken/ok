@@ -333,72 +333,89 @@ def test_writes_config():
 ### Checking the setup before tests run
 
 Some suites need to ask something before they know which tests make sense:
-which options a lab instrument has, how many channels, which firmware. Put
-that code in a function marked `@ok.startup`, and give tests a condition
-with `@ok.only_if`:
+which version a database server runs and which extensions it has, how many
+GPUs a machine has, which options a lab instrument was bought with. Put that
+code in a function marked `@ok.startup`, and give tests a condition with
+`@ok.only_if`:
 
 ```python
 # conftest.py
+import os
 from types import SimpleNamespace
 import ok
 
+DATABASE_URL = os.environ["DATABASE_URL"]
+
 
 @ok.startup
-def instrument():
+def db_server():
     """Runs once, in the main process, before ok looks for tests or starts workers."""
-    inst = connect("TCPIP::10.0.0.5")       # your driver
-    yield SimpleNamespace(model=inst.model, channels=inst.channels, options=set(inst.options))
-    inst.close()                            # after the whole run
+    with connect(DATABASE_URL) as conn:      # your driver
+        return SimpleNamespace(
+            version=conn.server_version,     # like (16, 4)
+            extensions=conn.installed_extensions(),
+            index_types=conn.index_types(),  # from pg_am
+        )
 
 
-def has_decode(instrument):                 # a named function works as a condition
-    return "decode" in instrument.options
+@ok.fixture(scope="session", resource="db")
+def db():
+    conn = connect(DATABASE_URL)
+    yield conn
+    conn.close()
 
 
-@ok.fixture(scope="session", resource="instrument")
-@ok.only_if(has_decode, reason="no serial decode option")
-def decoder(instrument):
+def has_pgvector(db_server):                 # a named function works as a condition
+    return "vector" in db_server.extensions
+
+
+@ok.fixture
+@ok.only_if(has_pgvector, reason="pgvector not installed")
+def vectors(db):
     ...
 ```
 
 ```python
-# test_scope.py
+# test_db.py
 import ok
 
 
-def test_idn(instrument):                   # the startup value is a fixture
-    assert instrument.model.startswith("DSO")
+def test_connects(db_server):                # the startup value is a fixture
+    assert db_server.version >= (14,)
 
 
-@ok.only_if(lambda instrument: "fft" in instrument.options, reason="no FFT option")
-def test_fft_peak(instrument):
+@ok.only_if(lambda db_server: db_server.version >= (17,), reason="needs Postgres 17+")
+def test_merge_returning(db):
     ...
 
 
-@ok.parametrize("ch", [1, 2, 3, 4])
-@ok.only_if(lambda instrument, ch: ch <= instrument.channels, reason="channel not on this model")
-def test_channel_offset(instrument, ch):
+@ok.parametrize("index", ["btree", "gin", "hnsw"])
+@ok.only_if(lambda db_server, index: index in db_server.index_types, reason="index type not available")
+def test_build_index(db, index):
     ...
 
 
-def test_uart_decode(decoder):              # dropped by the fixture's condition
+def test_similarity_search(vectors):         # dropped by the fixture's condition
     ...
 ```
 
-On a two-channel scope with FFT and no decode option:
+Against Postgres 16 without pgvector:
 
 ```
 $ ok -v
-test_scope.py::test_idn PASSED
-test_scope.py::test_fft_peak PASSED
-test_scope.py::test_channel_offset[1] PASSED
-test_scope.py::test_channel_offset[2] PASSED
-test_scope.py::test_channel_offset[3] DESELECTED (channel not on this model)
-test_scope.py::test_channel_offset[4] DESELECTED (channel not on this model)
-test_scope.py::test_uart_decode DESELECTED (fixture decoder: no serial decode option)
+test_db.py::test_connects PASSED
+test_db.py::test_merge_returning DESELECTED (needs Postgres 17+)
+test_db.py::test_build_index[btree] PASSED
+test_db.py::test_build_index[gin] PASSED
+test_db.py::test_build_index[hnsw] DESELECTED (index type not available)
+test_db.py::test_similarity_search DESELECTED (fixture vectors: pgvector not installed)
 
-4 passed, 3 deselected in 0.05s
+3 passed, 3 deselected in 0.05s
 ```
+
+The same pattern fits hardware: count the GPUs at startup and drop the cases
+that need more, or read an instrument's options and drop the tests for
+options it doesn't have.
 
 * A startup function runs once per run, not once per worker. Its return
   value, or the value it yields, becomes a fixture with the function's name
@@ -406,7 +423,7 @@ test_scope.py::test_uart_decode DESELECTED (fixture decoder: no serial decode op
   whole run is over.
 * Each worker gets a copy of the value, so it has to be plain data that
   pickles: numbers, strings, sets, dicts, a `SimpleNamespace`. Open the
-  connection a test uses in a fixture, as in "Shared resources" above.
+  connection tests use in a fixture, like `db` above.
 * Startup functions take no arguments, and live in a `conftest.py` that
   covers the whole run: the one at the root, or one above the paths you give
   ok (`ok tests` also reads `tests/conftest.py`). If one fails, no tests run.
