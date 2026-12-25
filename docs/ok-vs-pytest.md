@@ -81,13 +81,13 @@ for `pytest.raises`, `approx` and the like
 | `async def` tests | With a plugin (pytest-asyncio, anyio) | Built in |
 | Test classes | Yes | Not yet (understood by `--pytest-compat`) |
 | Marks and `-m` | Custom marks, select with `-m` | No marks besides `@ok.xfail`, `@ok.resource` and `@ok.only_if` |
-| Selecting by name | `-k` with `and` / `or` / `not` expressions | `-k` matches text in the test id |
+| Selecting by name | `-k` with `and` / `or` / `not` expressions, node ids, `@file` | `-k` matches text in the test id; test ids (`file::name[case]`) and `@file` |
 | Built-in fixtures | `tmp_path`, `monkeypatch`, `capsys`, `caplog`, `recwarn` and more | `tmp_path`, `check` |
 | Output capture | File-descriptor level by default; `-s` turns it off | Python-level `stdout`/`stderr`; `-s` turns it off |
 | Configuration | `pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg` | None; options on the command line |
 | Plugins and hooks | Hundreds of hooks, large plugin ecosystem | None yet; a few chosen hooks are planned |
 | unittest and doctest | Runs both | No |
-| Command line options | Many (`--lf`, `--pdb`, `--tb`, `-m`, `--durations`, ...) | `-n`, `-k`, `-x`, `-s`, `-v`, `--assert`, `--pytest-compat` |
+| Command line options | Many (`--lf`, `--pdb`, `--tb`, `-m`, `--durations`, ...) | `-n`, `-k`, `-x`, `-s`, `-v`, `--collect-only`, `--json`, `--assert`, `--pytest-compat` |
 | Dependencies | pluggy, iniconfig, packaging, pygments | None (`--pytest-compat` needs pytest) |
 | Platforms | Linux, macOS, Windows | Workers are plain forks talking over pipes on Linux and macOS (`OK_WORKERS=multiprocessing` switches back to multiprocessing), and multiprocessing spawn on Windows; only timed on Linux so far |
 | Maturity | Stable, widely used | Early prototype |

@@ -447,7 +447,13 @@ options it doesn't have.
 $ ok                    # everything under ., CPU-count workers
 $ ok tests -n 0         # in this process, in file order
 $ ok -k login -x -v     # filter by id, stop at first failure, one line per test
+$ ok "tests/test_db.py::test_save[sqlite-1]"   # run one test case by its id
+$ ok --collect-only     # list every test and case, without running them
 ```
+
+`ok --json` (with or without `--collect-only`) writes a stream of JSON lines
+for editors and other tools instead; see
+[Driving ok from an editor](docs/editor-integration.md).
 
 Exit codes: 0 all passed, 1 failures or errors, 2 interrupted, 4 usage error,
 5 no tests found.
