@@ -53,6 +53,8 @@ class Options:
         root: str | None = None,
         compat: bool = False,
         rewrite: bool = False,
+        select: dict | None = None,
+        report_starts: bool = False,
     ):
         self.paths = paths
         self.workers = workers
@@ -63,6 +65,11 @@ class Options:
         self.compat = compat  # --pytest-compat: run pytest-style suites (see compat.py)
         self.rewrite = rewrite  # --assert=rewrite: explain failed asserts (see rewrite.py); on with --pytest-compat
         self.startup: dict = {}  # values of @ok.startup functions, set by run() (see _startup.py)
+        # Tests asked for by id: {absolute file path: {test name: set of case ids, or None for all}}.
+        self.select = select
+        # Tell the reporter when each test starts (reporter.started), not just when it ends.
+        # Off unless something reads it (ok --json), since workers then send a message per test.
+        self.report_starts = report_starts
 
 
 def _executor(
@@ -84,12 +91,12 @@ def _batches(opts: Options):
 
         # compat mode has no ok.resource lane
         return ((work, False) for work in iter_compat_batches(opts.paths, opts.keyword, opts.root))
-    return iter_batches(opts.paths, opts.keyword, opts.root)
+    return iter_batches(opts.paths, opts.keyword, opts.root, opts.select)
 
 
 def _items(opts: Options):
     if not opts.compat:
-        return iter_items(opts.paths, opts.keyword, opts.root)
+        return iter_items(opts.paths, opts.keyword, opts.root, opts.select)
     return (i for work, _ in _batches(opts) for i in (work if isinstance(work, list) else [work]))
 
 
@@ -141,12 +148,12 @@ def run(opts: Options, reporter) -> Summary:
                 failed_start = True  # run nothing
             if started is not None:
                 opts.startup = started.values
-        if failed_start:
-            pass
-        elif opts.workers <= 0:
-            _run_inline(opts, on_result, summary)
-        else:
-            _run_parallel(opts, on_result, summary)
+        if not failed_start:
+            on_started = reporter.started if opts.report_starts else None
+            if opts.workers <= 0:
+                _run_inline(opts, on_result, summary, on_started)
+            else:
+                _run_parallel(opts, on_result, summary, on_started)
     except KeyboardInterrupt:
         summary.interrupted = True
     finally:
@@ -157,8 +164,9 @@ def run(opts: Options, reporter) -> Summary:
     return summary
 
 
-def _run_inline(opts: Options, on_result, summary: Summary) -> None:
+def _run_inline(opts: Options, on_result, summary: Summary, on_started=None) -> None:
     ex = _executor(opts.root, opts.capture, opts.compat, rewrite=opts.rewrite, startup=opts.startup)
+    ex.on_start = on_started
     try:
         for item in _items(opts):
             stop = False
@@ -381,7 +389,7 @@ def _read_running(slot) -> str | None:
 
 def _worker_main(
     wid: int, root: str, capture: bool, compat: bool, tasks, conn, stop, running,
-    first=None, lane=None, rewrite: bool = False, startup=None,
+    first=None, lane=None, rewrite: bool = False, startup=None, report_starts: bool = False,
 ) -> None:
     # Before each test the worker writes its id into ``running``, shared
     # memory the main process reads only if the worker dies. That is how a
@@ -390,6 +398,8 @@ def _worker_main(
     sys.path.insert(0, root)
     conn = _Sender(conn)
     ex = _executor(root, capture, compat, worker=f"w{wid}", rewrite=rewrite, startup=startup)
+    if report_starts:
+        ex.on_start = lambda nodeid: conn.send(("started", nodeid))
     source = _LaneSource(tasks, lane) if lane is not None else _SharedSource(tasks)
     try:
         while not stop.is_set():
@@ -530,7 +540,7 @@ class _Feeder:
             self.sent += len(items)
 
 
-def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
+def _run_parallel(opts: Options, on_result, summary: Summary, on_started=None) -> None:
     pool = _MpPool() if _use_multiprocessing() else _ForkPool()
     tasks = pool.tasks
     lane = pool.lane  # tests that use a shared resource; only slot 0 reads it
@@ -543,7 +553,7 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
         p, reader, running = pool.start(
             wid,
             (wid, opts.root, opts.capture, opts.compat, tasks, None, stop, None,
-             first, lane if slot == 0 else None, opts.rewrite, opts.startup),
+             first, lane if slot == 0 else None, opts.rewrite, opts.startup, on_started is not None),
         )
         workers[wid] = _Worker(wid, p, reader, slot, running)
         if fed_all:
@@ -607,6 +617,8 @@ def _run_parallel(opts: Options, on_result, summary: Summary) -> None:
                         feeder.result(payload["duration"])
                         if on_result(payload):
                             stop.set()
+                    elif kind == "started":
+                        on_started(payload)
                     elif kind == "took":
                         w.batch, w.batch_from_lane = payload
                     elif kind == "done":
