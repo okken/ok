@@ -330,6 +330,100 @@ def test_writes_config():
   test file or a `conftest.py`, or mark the test with `@ok.resource`.
 * With `-n 0` everything runs one at a time anyway.
 
+### Checking the setup before tests run
+
+Some suites need to ask something before they know which tests make sense:
+which options a lab instrument has, how many channels, which firmware. Put
+that code in a function marked `@ok.startup`, and give tests a condition
+with `@ok.only_if`:
+
+```python
+# conftest.py
+from types import SimpleNamespace
+import ok
+
+
+@ok.startup
+def instrument():
+    """Runs once, in the main process, before ok looks for tests or starts workers."""
+    inst = connect("TCPIP::10.0.0.5")       # your driver
+    yield SimpleNamespace(model=inst.model, channels=inst.channels, options=set(inst.options))
+    inst.close()                            # after the whole run
+
+
+def has_decode(instrument):                 # a named function works as a condition
+    return "decode" in instrument.options
+
+
+@ok.fixture(scope="session", resource="instrument")
+@ok.only_if(has_decode, reason="no serial decode option")
+def decoder(instrument):
+    ...
+```
+
+```python
+# test_scope.py
+import ok
+
+
+def test_idn(instrument):                   # the startup value is a fixture
+    assert instrument.model.startswith("DSO")
+
+
+@ok.only_if(lambda instrument: "fft" in instrument.options, reason="no FFT option")
+def test_fft_peak(instrument):
+    ...
+
+
+@ok.parametrize("ch", [1, 2, 3, 4])
+@ok.only_if(lambda instrument, ch: ch <= instrument.channels, reason="channel not on this model")
+def test_channel_offset(instrument, ch):
+    ...
+
+
+def test_uart_decode(decoder):              # dropped by the fixture's condition
+    ...
+```
+
+On a two-channel scope with FFT and no decode option:
+
+```
+$ ok -v
+test_scope.py::test_idn PASSED
+test_scope.py::test_fft_peak PASSED
+test_scope.py::test_channel_offset[1] PASSED
+test_scope.py::test_channel_offset[2] PASSED
+test_scope.py::test_channel_offset[3] DESELECTED (channel not on this model)
+test_scope.py::test_channel_offset[4] DESELECTED (channel not on this model)
+test_scope.py::test_uart_decode DESELECTED (fixture decoder: no serial decode option)
+
+4 passed, 3 deselected in 0.05s
+```
+
+* A startup function runs once per run, not once per worker. Its return
+  value, or the value it yields, becomes a fixture with the function's name
+  for every test, fixture and condition. Code after `yield` runs when the
+  whole run is over.
+* Each worker gets a copy of the value, so it has to be plain data that
+  pickles: numbers, strings, sets, dicts, a `SimpleNamespace`. Open the
+  connection a test uses in a fixture, as in "Shared resources" above.
+* Startup functions take no arguments, and live in a `conftest.py` that
+  covers the whole run: the one at the root, or one above the paths you give
+  ok (`ok tests` also reads `tests/conftest.py`). If one fails, no tests run.
+* A condition is a function, a lambda or a named one. ok fills its arguments
+  by name from startup values and from the case's own parametrize values,
+  and calls it once per case before setting up any fixture. If it returns
+  something false, that case is deselected.
+* On a fixture, a condition covers every test that uses the fixture,
+  directly or through another fixture, and it can also take the fixture's
+  own parametrize values.
+* Deselected tests are counted in the summary and listed with `-v`, with the
+  `reason=` or the condition itself. They don't fail the run. If every test
+  is deselected, ok exits with 5, as when there are no tests.
+* A condition that raises, or that asks for a name that is neither a startup
+  value nor a parametrize value, makes the test an error.
+* Not with `--pytest-compat`, which keeps pytest's own ways of doing this.
+
 ## Running
 
 ```
