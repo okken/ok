@@ -479,16 +479,21 @@ import mode. pytest must be installed; ok uses it as a library for
 (see [Failing asserts](#failing-asserts); `--assert=plain` turns that off). There is no hook system beyond
 `pytest_addoption` and `pytest_make_parametrize_id`.
 
-Checked on four projects' suites (December 2026, 4-core Linux, Python 3.13);
-each test gets the same outcome as under pytest (the 7 Pydantic tests that
-check the text of pytest's assertion messages pass now too):
+Checked on four projects' suites; each test gets the same outcome as under
+pytest unless the table says otherwise. `python bench/real_suites.py run --write`
+reruns them and rewrites this table:
 
-| suite | tests | pytest | pytest -n 4 | ok -n 0 | ok -n 4 |
-|---|---|---|---|---|---|
-| Flask | 494 | 1.6s | 1.4s | 1.2s | 0.5s |
-| httpx | 1,418 | 7.3s | can't (fixed port) | 5.3s | can't (fixed port) |
-| FastAPI | 5,261 | 94s | 34s | 81s | 22s |
-| Pydantic | 17,844 | 87s | can't (ids differ per worker) | 59s | 22s |
+<!-- real-suites:table:start -->
+4-core Linux, Python 3.13, December 23 2026 (before `bench/real_suites.py`
+existed). Details and how to rerun: [ok vs pytest on real projects' suites](docs/real-suites.md).
+
+| suite | tests | same outcome | pytest | pytest -n 4 | ok -n 0 | ok -n 4 |
+|---|---|---|---|---|---|---|
+| Flask | 494 | 494 | 1.6s | 1.4s | 1.2s | 0.5s |
+| httpx | 1,418 | 1,418 | 7.3s | can't (fixed port) | 5.3s | can't (fixed port) |
+| FastAPI | 5,261 | 5,261 | 94s | 34s | 81s | 22s |
+| Pydantic | 17,844 | 17,844 | 87s | can't (ids differ per worker) | 59s | 22s |
+<!-- real-suites:table:end -->
 
 ## How it works
 
