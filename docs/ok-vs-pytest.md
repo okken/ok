@@ -114,19 +114,25 @@ bulk, so `-n 4` is the faster of its two here; with 30,000 trivial tests it
 takes 0.57s against 0.69s for `-n 0`. A run of a single test still pays about
 10ms to start the workers.
 
-Real projects' suites, run with `ok --pytest-compat` (each test gets the
-same outcome as under pytest; mean of 2 or 3 runs):
+Real projects' suites, run unchanged with `ok --pytest-compat`:
 
-| suite | tests | pytest | pytest -n 4 | ok -n 0 | ok -n 4 |
-|---|---|---|---|---|---|
-| Flask | 494 | 1.6s | 1.4s | 1.2s | 0.5s |
-| httpx | 1,418 | 7.3s | can't (fixed port) | 5.3s | can't (fixed port) |
-| FastAPI | 5,261 | 94s | 34s | 81s | 22s |
-| Pydantic | 17,844 | 87s | can't (ids differ per worker) | 59s | 22s |
+<!-- real-suites:table:start -->
+4-core Linux, Python 3.13, December 23 2026 (before `bench/real_suites.py`
+existed). Details and how to rerun: [ok vs pytest on real projects' suites](real-suites.md).
+
+| suite | tests | same outcome | pytest | pytest -n 4 | ok -n 0 | ok -n 4 |
+|---|---|---|---|---|---|---|
+| Flask | 494 | 494 | 1.6s | 1.4s | 1.2s | 0.5s |
+| httpx | 1,418 | 1,418 | 7.3s | can't (fixed port) | 5.3s | can't (fixed port) |
+| FastAPI | 5,261 | 5,261 | 94s | 34s | 81s | 22s |
+| Pydantic | 17,844 | 17,844 | 87s | can't (ids differ per worker) | 59s | 22s |
+<!-- real-suites:table:end -->
 
 On these suites most of the time is the tests themselves, so the gap is
-smaller than on trivial tests. ok's first result came 0.2 to 0.7 seconds
-after starting; `pytest --collect-only` alone took 0.4 to 4.9 seconds.
+smaller than on trivial tests. ok's first result comes well before
+`pytest --collect-only` alone finishes; see
+[ok vs pytest on real projects' suites](real-suites.md) for those times,
+the versions behind each number, and how to rerun them.
 
 ## When to use which
 
