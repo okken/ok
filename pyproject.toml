@@ -19,6 +19,10 @@ classifiers = [
     "Topic :: Software Development :: Testing",
 ]
 
+[dependency-groups]
+# Tools for working on ok, not needed to use it. cards tracks ok's work (see AGENTS.md).
+dev = ["cards>=3.5.0"]
+
 [project.scripts]
 ok = "ok.cli:main"
 
