@@ -12,15 +12,17 @@ cards and comments show under your name. Brian is the developer you hand cards t
 cards is in ok's `dev` dependency group: `uv pip install -e . --group dev`
 (3.5.0 or later; `cards --version` to check).
 
-Before the first command, load the project's settings, which include the agent's
-key from the gitignored `.envrc.local`, and turn on JSON:
+cards needs the project's settings, which include the agent's key from the
+gitignored `.envrc.local`. In Claude Code they're already loaded: a startup hook
+in `.claude/settings.json` loads `.envrc` before every command. Other agents
+whose commands each start a fresh shell load it in the same command as cards,
+every time:
 
-    . ./.envrc
-    export CARDS_JSON=1
+    . ./.envrc && cards list --json
 
-Then check where cards will write:
+Check where cards will write:
 
-    cards config
+    cards config --json
 
 It must show `"backend": "web"` and `"project": "ok"`. If it shows
 `"backend": "local"`, or if `.envrc.local` is missing so you'd be using Brian's
