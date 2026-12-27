@@ -3,63 +3,94 @@
 ok's tests run with ok itself: `ok tests`. Speed checks are in `bench/bench.py`
 (see "Speed checks" in the README).
 
-## Tracking work with Cards
+## Cards setup for ok
 
 ok's open work lives in [Cards](https://todocards.app), in the team's `ok` project.
-Use it to see what's next, to claim a card before you start, and to leave
-notes for Brian when you stop. This section covers cards 3.4.0; it can be
-replaced by the output of `cards agent-guide` once that command ships.
+You work there as the agent member **Claude**, with its own API key, so your
+cards and comments show under your name. Brian is the developer you hand cards to.
 
-### Before the first command
+cards is in ok's `dev` dependency group: `uv pip install -e . --group dev`
+(3.5.0 or later; `cards --version` to check).
 
-`.envrc` sets `CARDS_PROJECT=ok` for anyone using direnv. Your shell may not
-load it, so set it yourself, and turn on JSON for every command:
+Before the first command, load the project's settings, which include the agent's
+key from the gitignored `.envrc.local`, and turn on JSON:
 
-    export CARDS_PROJECT=ok CARDS_JSON=1
+    . ./.envrc
+    export CARDS_JSON=1
 
 Then check where cards will write:
 
     cards config
 
 It must show `"backend": "web"` and `"project": "ok"`. If it shows
-`"backend": "local"`, `CARDS_URL`, `CARDS_TEAM` or `CARDS_API_KEY` isn't set:
-stop and ask, rather than adding cards to a local file nobody else sees.
-Never put an API key in this repo or in a command you commit.
+`"backend": "local"`, or if `.envrc.local` is missing so you'd be using Brian's
+key, stop and ask rather than going on. Never put an API key in this repo, in a
+command you commit, or in chat.
 
-### Everyday commands
+`add` and `list` use `CARDS_PROJECT`, or `-p ok`. Commands that act on one card
+take its number and work whatever project it's in. Don't delete cards; park or
+finish them instead.
 
-    cards                         # open cards on the Sooner list
-    cards list -s all --all       # everything, done and Later included
-    cards search parallel         # find cards by words in summary or details
-    cards details 42              # a card's details and comments
-    cards start 42                # claim it: state "in prog"
-    cards update 42 -o me         # make yourself (the API key's user) the owner
-    cards comment 42 opened PR 23 # progress notes, shown on the card's page
-    cards park 42                 # stuck or waiting: park it and comment why
-    cards finish 42               # done (after the PR merges)
-    cards add fix the thing --details-text "What, why, and how to check it."
-    cards add someday idea --later   # goes on the Later list
+<!-- cards agent-guide: start -->
+## Tracking work with Cards
 
-Commands that act on one card (`start`, `finish`, `comment`, ...) take its
-number and work whatever project it's in. `add` and `list` use
-`CARDS_PROJECT`, or `-p ok`.
+This project's tasks are in [Cards](https://github.com/okken/cards), a to-do list shared
+between you and the developer. They read it in the web app or on their phone; you use the
+`cards` command.
 
-### Reading results
+### Rules
 
-- Commands that change a card print `{"card": {...}}` with the card as it is
-  afterward; `cards add ... | jq .card.id` gives the new card's number.
-- `list` and `search` print `{"project": ..., "cards": [...], "later_count": ...}`.
-- Every failure exits non-zero, with `{"error": {"code": ..., "message": ...}}`
-  on stderr: 1 `error`, 2 `usage`, 3 `card_not_found`, 4 `not_allowed`,
-  5 `unreachable`, 6 `owner_not_found` (the error lists `suggestions`).
-- cards never prompts when it isn't at a terminal. `delete` needs `-y`;
-  don't delete cards, park or finish them instead.
+- Always add `--json`, or set `CARDS_JSON=1`. Results are JSON on stdout. Errors are JSON
+  on stderr, `{"error": {"code": ..., "message": ...}}`, and the exit code says what failed.
+- Never wait for input. Without a terminal, cards doesn't prompt: `delete` needs `-y`, and
+  details go in with `--details-text`, `--details-file` (`-` for stdin), `details N --set`
+  or `details N --append`. Don't use `-d` or `--edit`, which open an editor.
+- Card numbers are in `.card.id`. Commands that change a card print the card as it is
+  afterward, so you never need to guess a number.
 
-### Habits
+### At the start of a session
 
-- Claim before you work: `cards start N`, so two agents don't take the same card.
-- One card per piece of work a PR can finish. Put the branch or PR in a comment.
-- When you stop on something only Brian can decide, `cards park N` and
-  `cards comment N` with the question.
-- Agents share Brian's API key for now, so comments show under his name.
-  Start each comment with `agent:` so they can be told apart.
+1. See what is waiting on you: `cards waiting -o Claude --json`.
+   These are cards handed to you. The developer's answer is the handoff note, in
+   `.handoff.note` of each card.
+2. Read a card before acting on it: `cards details N --json`.
+3. Take a card back by starting it: `cards start N --json`. That clears its "waiting" mark.
+4. Then look at the rest of the open work: `cards list --json`.
+
+### While you work
+
+| To | Run |
+|----|-----|
+| Add a card | `cards add SUMMARY --details-text "..." --json` (then read `.card.id`) |
+| Start, park or finish one | `cards start N --json`, `cards park N --json`, `cards finish N --json` |
+| Add notes to a card | `cards details N --append "..." --json` |
+| Comment (web app only) | `cards comment N "..." --json` |
+| Find a card | `cards search WORDS --json` |
+| Change summary, owner or priority | `cards update N -s "..." -o OWNER -P high --json` |
+
+Start a card before you work on it, and finish it when the work is done and checked.
+
+### When you need the developer, hand off; don't stop silently
+
+If you need a decision, an answer, access, or a review, hand the card to the developer with
+a note, then go on with other work or end the session:
+
+    cards handoff N --to Brian -m "Which auth provider, A or B? Details in PR 41." --json
+
+Write the note so it can be answered without your context: what you need, the choices,
+and where to look. Use `--todo` instead of the default (parked) when the card is ready for
+them to pick up, such as a review.
+
+Never end a session with a card left in progress and no word about it. Finish it, or hand
+it off with a note saying where you stopped.
+
+If `cards handoff` isn't there (cards older than 3.5.0), park the card instead and leave
+the note with `cards comment N "..."` (web app) or `cards details N --append "..."` (local).
+Without `cards waiting` either, start a session with `cards list -o Claude --json` instead.
+
+### Exit codes
+
+0 worked, 1 other error, 2 bad options, 3 no such card, 4 API key or team not accepted,
+5 web app unreachable, 6 owner didn't match one team member. On 6 the error lists
+`suggestions`; use one of them, don't guess.
+<!-- cards agent-guide: end -->
