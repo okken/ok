@@ -9,7 +9,7 @@ description = "ok: a small, fast, streaming test runner for Python"
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Brian Okken" }]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = []
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",

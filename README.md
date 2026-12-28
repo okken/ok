@@ -578,6 +578,19 @@ ok tests itself:
 $ ok tests
 ```
 
+To run the tests on every supported Python (3.11 through 3.14), use
+[tox](https://tox.wiki). With [uv](https://docs.astral.sh/uv/) you don't
+need to install anything first; tox-uv makes the environments fast to build:
+
+```
+$ uvx --with tox-uv tox -p auto      # all versions, in parallel
+$ uvx --with tox-uv tox -e py312     # one version
+```
+
+Versions that aren't installed are skipped. The `tests` GitHub workflow runs
+the same tox environments: every version on Linux, and 3.11 and 3.14 on
+macOS and Windows. The Windows jobs are allowed to fail for now.
+
 ### Speed checks
 
 `bench/bench.py` builds sample suites in a temporary directory and times ok
