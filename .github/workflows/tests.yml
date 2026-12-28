@@ -1,7 +1,8 @@
 name: tests
 
 # ok's own tests, through the same tox envs as `tox` runs locally: every
-# supported Python on Linux, the oldest and newest on macOS and Windows.
+# supported Python on Linux, plus the free-threaded 3.14t and 3.15t; the
+# oldest, newest and newest free-threaded on macOS and Windows.
 # macOS shares the fork-based workers with Linux but differs underneath
 # (kqueue, /var being a symlink to /private/var). Windows has its own workers
 # (multiprocessing with spawn). Changes to docs alone (Markdown, docs/,
@@ -39,12 +40,16 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        python: ["3.11", "3.12", "3.13", "3.14"]
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t"]
         exclude:
           - {os: macos-latest, python: "3.12"}
           - {os: macos-latest, python: "3.13"}
+          - {os: macos-latest, python: "3.14"}
+          - {os: macos-latest, python: "3.14t"}
           - {os: windows-latest, python: "3.12"}
           - {os: windows-latest, python: "3.13"}
+          - {os: windows-latest, python: "3.14"}
+          - {os: windows-latest, python: "3.14t"}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
