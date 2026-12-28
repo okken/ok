@@ -1,6 +1,7 @@
 """Test ids, ``--collect-only`` and ``--json``: what an editor integration drives ok with."""
 
 import json
+import os
 import subprocess
 import sys
 
@@ -86,7 +87,7 @@ def test_collect_json(tmp_path):
     code, events, err = ok_json(tmp_path, "--co")
     assert code == 0, err
     assert events[0]["event"] == "start" and events[0]["mode"] == "collect"
-    assert events[0]["format"] == 1 and events[0]["root"] == str(tmp_path)
+    assert events[0]["format"] == 1 and events[0]["root"] == os.path.realpath(tmp_path)
     tests = {e["id"]: e for e in by_event(events, "collected")}
     assert len(tests) == 11
     n = tests["test_a.py::test_n[sqlite-three]"]
