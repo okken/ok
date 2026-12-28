@@ -4,10 +4,10 @@
 
     def test_user():
         user = load_user()
-        check.equal(user.name, "Ada")
-        check.is_in("admin", user.roles)
         with check:
-            assert user.age > 18
+            assert user.name == "Ada"
+        with check("needs admin"):
+            assert "admin" in user.roles
 
 Every failed check is kept on the test's result, and the test fails at the
 end with all of them listed. A plain ``assert`` still stops the test.
@@ -21,7 +21,6 @@ from workers inside the normal result dict, as plain data.
 
 from __future__ import annotations
 
-import math
 import os
 import sys
 from _thread import allocate_lock
@@ -30,9 +29,7 @@ TYPE_CHECKING = False  # typing costs ~5ms to import; only type checkers need it
 if TYPE_CHECKING:
     from re import Pattern
     from types import FrameType, TracebackType
-    from typing import Any, Callable, Container, TypeVar
-
-    F = TypeVar("F", bound=Callable[..., Any])
+    from typing import Any
 
 _OK_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -144,17 +141,6 @@ def _safe_repr(value: Any, limit: int = 200) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
-def _caller() -> FrameType:
-    # Two levels up from here: _caller <- the check helper <- user code.
-    return sys._getframe(2)
-
-
-def _fail(text: str, msg: str) -> bool:
-    __tracebackhide__ = True
-    _log(f"{text}: {msg}" if msg else text, sys._getframe(2))
-    return False
-
-
 def _exc_text(exc: BaseException) -> str:
     text = str(exc)
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
@@ -219,7 +205,7 @@ class _Block:
 
 
 class Raised:
-    """What ``check.raises`` gives back: the exception, once the block ends."""
+    """What ``ok.raises`` gives back: the exception, once the block ends."""
 
     __slots__ = ("value",)
 
@@ -228,48 +214,6 @@ class Raised:
 
 
 class _Raises:
-    __slots__ = ("expected", "msg", "info")
-
-    def __init__(self, expected, msg: str):
-        self.expected = expected
-        self.msg = msg
-        self.info = Raised()
-
-    def __enter__(self) -> Raised:
-        return self.info
-
-    def __exit__(self, exc_type, exc, tb) -> bool:
-        __tracebackhide__ = True
-        if exc_type is not None and issubclass(exc_type, self.expected):
-            self.info.value = exc
-            return True
-        names = _names(self.expected)
-        if exc_type is None:
-            _log(f"did not raise {names}" + (f": {self.msg}" if self.msg else ""), sys._getframe(1))
-            return False
-        if not _soft(exc_type):
-            return False
-        text = f"expected {names}, got {_exc_text(exc)}"
-        if self.msg:
-            text += f": {self.msg}"
-        frame, lineno = _innermost(tb)
-        if frame is None:
-            _log(text, sys._getframe(1))
-        else:
-            _log(text, frame, lineno=lineno)
-        return True
-
-
-def _expect_exception_classes(expected, who: str) -> None:
-    if not (isinstance(expected, type) and issubclass(expected, BaseException)) and not (
-        isinstance(expected, tuple)
-        and expected
-        and all(isinstance(e, type) and issubclass(e, BaseException) for e in expected)
-    ):
-        raise TypeError(f"{who} needs exception classes, got {expected!r}")
-
-
-class _HardRaises:
     __slots__ = ("expected", "match", "info")
 
     def __init__(self, expected, match):
@@ -301,19 +245,24 @@ def raises(
     expected: type[BaseException] | tuple[type[BaseException], ...],
     *,
     match: str | Pattern[str] | None = None,
-) -> _HardRaises:
+) -> _Raises:
     """``with ok.raises(ValueError):`` fails the test, right there, unless the
     block raises ``expected`` (a class or a tuple of them).
 
     A different exception passes through unchanged. ``match`` is a regular
     expression that must be found in ``str(exception)``. The object it gives
     back holds the exception in ``.value``. For a failure that lets the test
-    go on, use ``check.raises``.
+    go on, put it inside a ``with check:`` block.
     """
-    _expect_exception_classes(expected, "ok.raises()")
+    if not (isinstance(expected, type) and issubclass(expected, BaseException)) and not (
+        isinstance(expected, tuple)
+        and expected
+        and all(isinstance(e, type) and issubclass(e, BaseException) for e in expected)
+    ):
+        raise TypeError(f"ok.raises() needs exception classes, got {expected!r}")
     if match is not None and not isinstance(match, str) and not hasattr(match, "search"):
         raise TypeError(f"ok.raises(match=...) takes a string or a compiled pattern, got {match!r}")
-    return _HardRaises(expected, match)
+    return _Raises(expected, match)
 
 
 def _names(expected) -> str:
@@ -323,14 +272,10 @@ def _names(expected) -> str:
 
 
 class Check:
-    """Soft checks. Import it as ``from ok import check``, or ask for the
-    ``check`` fixture.
-
-    Each helper returns True when the check passes and False when it fails,
-    so a test can decide what to do next.
+    """Soft checks: ``with check:`` records an exception raised in the block
+    and lets the test go on. Import it as ``from ok import check``, or ask for
+    the ``check`` fixture.
     """
-
-    # -- blocks --
 
     def __enter__(self) -> Check:
         return self
@@ -344,151 +289,6 @@ class Check:
     def __call__(self, msg: str = "") -> _Block:
         """``with check("what this is about"):`` adds a message to a failure."""
         return _Block(msg)
-
-    def raises(self, expected: type[BaseException] | tuple[type[BaseException], ...], msg: str = "") -> _Raises:
-        """Like ``pytest.raises``, but a missing or wrong exception is a failed
-        check, not the end of the test. ``.value`` holds the exception."""
-        _expect_exception_classes(expected, "check.raises()")
-        return _Raises(expected, msg)
-
-    # -- control --
-
-    def fail(self, msg: str) -> bool:
-        """Record a failed check with this message."""
-        _log(msg, _caller())
-        return False
-
-    def any_failures(self) -> bool:
-        """True if a check has failed so far in this test."""
-        record = _current
-        if record is None:
-            return False
-        with record.lock:
-            return bool(record.failures)
-
-    def func(self, f: F) -> F:
-        """Turn a helper that uses ``assert`` into a soft check.
-
-        The wrapped helper returns True if it finished, False if it failed.
-        """
-
-        from functools import wraps
-
-        @wraps(f)
-        def wrapper(*args, **kwargs):
-            try:
-                f(*args, **kwargs)
-            except Exception as e:  # noqa: BLE001
-                if not _soft(type(e)):
-                    raise
-                _log_exception(e, e.__traceback__.tb_next if e.__traceback__ else None)
-                return False
-            return True
-
-        return wrapper  # type: ignore[return-value]
-
-    # -- comparisons --
-
-    def equal(self, a: Any, b: Any, msg: str = "") -> bool:
-        if a == b:
-            return True
-        return _fail(f"{a!r} == {b!r}", msg)
-
-    def not_equal(self, a: Any, b: Any, msg: str = "") -> bool:
-        if a != b:
-            return True
-        return _fail(f"{a!r} != {b!r}", msg)
-
-    def is_(self, a: Any, b: Any, msg: str = "") -> bool:
-        if a is b:
-            return True
-        return _fail(f"{a!r} is {b!r}", msg)
-
-    def is_not(self, a: Any, b: Any, msg: str = "") -> bool:
-        if a is not b:
-            return True
-        return _fail(f"{a!r} is not {b!r}", msg)
-
-    def is_true(self, x: Any, msg: str = "") -> bool:
-        if x:
-            return True
-        return _fail(f"bool({x!r}) is True", msg)
-
-    def is_false(self, x: Any, msg: str = "") -> bool:
-        if not x:
-            return True
-        return _fail(f"bool({x!r}) is False", msg)
-
-    def is_none(self, x: Any, msg: str = "") -> bool:
-        if x is None:
-            return True
-        return _fail(f"{x!r} is None", msg)
-
-    def is_not_none(self, x: Any, msg: str = "") -> bool:
-        if x is not None:
-            return True
-        return _fail(f"{x!r} is not None", msg)
-
-    def is_in(self, a: Any, b: Container[Any], msg: str = "") -> bool:
-        if a in b:
-            return True
-        return _fail(f"{a!r} in {b!r}", msg)
-
-    def is_not_in(self, a: Any, b: Container[Any], msg: str = "") -> bool:
-        if a not in b:
-            return True
-        return _fail(f"{a!r} not in {b!r}", msg)
-
-    def is_instance(self, a: Any, b: type | tuple[type, ...], msg: str = "") -> bool:
-        if isinstance(a, b):
-            return True
-        return _fail(f"isinstance({a!r}, {b!r})", msg)
-
-    def is_not_instance(self, a: Any, b: type | tuple[type, ...], msg: str = "") -> bool:
-        if not isinstance(a, b):
-            return True
-        return _fail(f"not isinstance({a!r}, {b!r})", msg)
-
-    def almost_equal(self, a: float, b: float, rel: float = 1e-6, abs: float = 1e-12, msg: str = "") -> bool:  # noqa: A002
-        """``a`` and ``b`` within ``rel`` (relative) or ``abs`` (absolute)."""
-        if math.isclose(a, b, rel_tol=rel, abs_tol=abs):
-            return True
-        return _fail(f"{a!r} == {b!r} within rel={rel}, abs={abs}", msg)
-
-    def not_almost_equal(self, a: float, b: float, rel: float = 1e-6, abs: float = 1e-12, msg: str = "") -> bool:  # noqa: A002
-        if not math.isclose(a, b, rel_tol=rel, abs_tol=abs):
-            return True
-        return _fail(f"{a!r} != {b!r} within rel={rel}, abs={abs}", msg)
-
-    def greater(self, a: Any, b: Any, msg: str = "") -> bool:
-        if a > b:
-            return True
-        return _fail(f"{a!r} > {b!r}", msg)
-
-    def greater_equal(self, a: Any, b: Any, msg: str = "") -> bool:
-        if a >= b:
-            return True
-        return _fail(f"{a!r} >= {b!r}", msg)
-
-    def less(self, a: Any, b: Any, msg: str = "") -> bool:
-        if a < b:
-            return True
-        return _fail(f"{a!r} < {b!r}", msg)
-
-    def less_equal(self, a: Any, b: Any, msg: str = "") -> bool:
-        if a <= b:
-            return True
-        return _fail(f"{a!r} <= {b!r}", msg)
-
-    def between(self, x: Any, low: Any, high: Any, msg: str = "", ge: bool = False, le: bool = False) -> bool:
-        """``low < x < high``; ``ge``/``le`` make either end inclusive."""
-        lower_ok = low <= x if ge else low < x
-        upper_ok = x <= high if le else x < high
-        if lower_ok and upper_ok:
-            return True
-        lo = "<=" if ge else "<"
-        hi = "<=" if le else "<"
-        return _fail(f"{low!r} {lo} {x!r} {hi} {high!r}", msg)
 
 
 check = Check()

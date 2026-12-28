@@ -65,7 +65,8 @@ def test_raises_narrows_the_expected_failure(tmp_path):
 
         @ok.xfail("parser bug", raises=KeyError)
         def test_check_only():
-            check.equal(1, 2)
+            with check:
+                assert 1 == 2
     """})
     code, out = run_ok(tmp_path, "-n0", "-v")
     assert code == 1, out
@@ -107,8 +108,10 @@ def test_failed_checks_are_the_expected_failure(tmp_path):
 
         @ok.xfail("rounding bug")
         def test_checks():
-            check.equal(0.1 + 0.2, 0.3)
-            check.equal(1, 1)
+            with check:
+                assert 0.1 + 0.2 == 0.3
+            with check:
+                assert 1 == 1
     """})
     code, out = run_ok(tmp_path, "-n0", "-v")
     assert code == 0, out

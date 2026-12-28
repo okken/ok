@@ -266,4 +266,5 @@ def test_messages_match_pytest(tmp_path):
     for name, source in SAME_AS_PYTEST.items():
         ours = _message(source)
         pytest_msg = theirs[f"test_{name}"].removeprefix("AssertionError: ")
-        check.equal(same_shape(ours), same_shape(pytest_msg), name)
+        with check(name):
+            assert same_shape(ours) == same_shape(pytest_msg)

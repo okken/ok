@@ -191,7 +191,7 @@ didn't import, say), gets a `result` with no `started` before it.
 | `duration` | seconds, for the call and its function fixtures |
 | `message` | failed or error: what went wrong, without the traceback (with the test's locals when ok shows them). Skipped, xfailed, deselected: the reason. Otherwise `""` |
 | `details` | the full text ok would print, traceback included |
-| `failures` | for failed and error: where it went wrong, as `{"message", "path", "line"}`. One per failed soft check (`check.equal` and the rest), then one for the exception that stopped the test, at the deepest traceback line in the test's own file (or the deepest line at all). Empty otherwise |
+| `failures` | for failed and error: where it went wrong, as `{"message", "path", "line"}`. One per failed soft check (`with check:`), then one for the exception that stopped the test, at the deepest traceback line in the test's own file (or the deepest line at all). Empty otherwise |
 | `output` | captured print output (stdout and stderr) of the test; `""` with `-s` |
 | `worker` | `main` with `-n 0`, else `w0`, `w1`, ... |
 
