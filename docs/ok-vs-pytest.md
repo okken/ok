@@ -74,7 +74,7 @@ for `pytest.raises`, `approx` and the like
 | Parametrize | `@pytest.mark.parametrize`, expanded at collection, `pytest.param`, indirect | `@ok.parametrize(names, values, ids=)` and `ok.param(*values, id=, xfail=)`, expanded when the test runs; no indirect |
 | Skipping | `pytest.skip()`, `skip` and `skipif` marks | `ok.skip()` |
 | Expected failures | `xfail` mark, not strict by default; `raises`, `run`, string conditions | `@ok.xfail(reason, raises=, condition=)`: strict (a pass fails), reason required, bool condition only; setup errors stay errors; per case with `ok.param(..., xfail=)` |
-| Expecting an exception | `pytest.raises` | Not yet as a hard assert; `check.raises` as a soft check |
+| Expecting an exception | `pytest.raises` | `ok.raises(exc, match=)` as a context manager (no function-call form); `check.raises` as a soft check |
 | Soft checks | pytest-check plugin | Built in: `check.equal(...)`, `with check:` |
 | Tests sharing a stateful resource | xdist's `--dist loadgroup` with `xdist_group` marks | `@ok.fixture(resource="db")` or `@ok.resource("db")`; those tests run one at a time, the rest in parallel |
 | Checking the setup before tests run | A `pytest_sessionstart` or `pytest_configure` hook, then deselecting in `pytest_collection_modifyitems` | `@ok.startup` runs once before discovery and its value is a fixture; `@ok.only_if(condition)` on a test, fixture or case deselects it |

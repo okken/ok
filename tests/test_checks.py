@@ -210,3 +210,45 @@ def test_raises_needs_exception_classes():
         assert "exception classes" in str(e)
     else:
         raise AssertionError("expected TypeError")
+
+
+# Every helper, called so it passes and so it fails: (passing call, failing
+# call, what the failure says).
+HELPERS = [
+    ("equal(1, 1)", "equal(1, 2)", "1 == 2"),
+    ("not_equal(1, 2)", "not_equal(1, 1)", "1 != 1"),
+    ("is_(None, None)", "is_(1, None)", "1 is None"),
+    ("is_not(1, None)", "is_not(None, None)", "None is not None"),
+    ("is_true([0])", "is_true([])", "bool([]) is True"),
+    ("is_false('')", "is_false('x')", "bool('x') is False"),
+    ("is_none(None)", "is_none(0)", "0 is None"),
+    ("is_not_none(0)", "is_not_none(None)", "None is not None"),
+    ("is_in(1, [1])", "is_in(3, [1])", "3 in [1]"),
+    ("is_not_in(3, [1])", "is_not_in(1, [1])", "1 not in [1]"),
+    ("is_instance(1, int)", "is_instance('a', int)", "isinstance('a', <class 'int'>)"),
+    ("is_not_instance('a', int)", "is_not_instance(1, int)", "not isinstance(1, <class 'int'>)"),
+    ("almost_equal(0.1 + 0.2, 0.3)", "almost_equal(1.0, 1.1)", "1.0 == 1.1 within rel=1e-06, abs=1e-12"),
+    ("almost_equal(1.0, 1.05, rel=0.1)", "almost_equal(1.0, 1.5, abs=0.1)", "1.0 == 1.5 within rel=1e-06, abs=0.1"),
+    ("not_almost_equal(1.0, 1.1)", "not_almost_equal(0.1 + 0.2, 0.3)", "0.30000000000000004 != 0.3 within"),
+    ("greater(2, 1)", "greater(1, 1)", "1 > 1"),
+    ("greater_equal(1, 1)", "greater_equal(0, 1)", "0 >= 1"),
+    ("less(1, 2)", "less(1, 1)", "1 < 1"),
+    ("less_equal(1, 1)", "less_equal(2, 1)", "2 <= 1"),
+    ("between(2, 1, 3)", "between(1, 1, 3)", "1 < 1 < 3"),
+    ("between(1, 1, 3, ge=True)", "between(3, 1, 3, ge=True)", "1 <= 3 < 3"),
+    ("between(3, 1, 3, le=True)", "between(4, 1, 3, ge=True, le=True)", "1 <= 4 <= 3"),
+]
+
+
+def test_every_helper_passes_and_fails(tmp_path):
+    lines = ["from ok import check\n"]
+    for i, (good, bad, _) in enumerate(HELPERS):
+        lines.append(f"def test_{i}():\n    assert check.{good} is True\n    assert check.{bad} is False\n")
+    lines.append("def test_message():\n    check.equal(1, 2, 'why')\n")
+    write(tmp_path, {"test_a.py": "\n".join(lines)})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 1
+    assert f"{len(HELPERS) + 1} failed" in out, out
+    for i, (_, bad, said) in enumerate(HELPERS):
+        assert f"check failed: {said}" in out, (bad, said)
+    assert "check failed: 1 == 2: why" in out

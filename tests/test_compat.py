@@ -123,3 +123,46 @@ def test_anyio_tests_and_async_fixtures(tmp_path):
     code, out = run_ok(tmp_path, "--pytest-compat", "-n0")
     assert code == 0, out
     assert "1 passed" in out
+
+
+def test_fixture_mistakes_under_compat(tmp_path):
+    needs("pytest")
+    write(tmp_path, {"test_a.py": """
+        import pytest
+
+        @pytest.fixture
+        def a(b):
+            return 1
+
+        @pytest.fixture
+        def b(a):
+            return 2
+
+        @pytest.fixture
+        def empty():
+            return
+            yield
+
+        @pytest.fixture
+        def twice():
+            yield 1
+            yield 2
+
+        def test_loop(a):
+            pass
+
+        def test_empty(empty):
+            pass
+
+        def test_twice(twice):
+            pass
+
+        def test_unknown_option(request):
+            request.config.getoption("--no-such-option")
+    """})
+    code, out = run_ok(tmp_path, "--pytest-compat", "-n0")
+    assert code == 1
+    assert "fixture loop: a -> b -> a" in out
+    assert "empty did not yield a value" in out
+    assert "fixture 'twice' yielded more than once" in out
+    assert "no option named '--no-such-option'" in out
