@@ -1,0 +1,40 @@
+name: tests
+
+# ok's own tests on every supported Python, through the same tox envs as
+# `tox` runs locally. macOS is here for path quirks such as /var being a
+# symlink to /private/var.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tox:
+    name: ${{ matrix.os }} / py${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install tox
+        run: uv tool install tox --with tox-uv
+      - name: Run tox
+        env:
+          PY: ${{ matrix.python }}
+        run: tox -e "py${PY//./}" --skip-missing-interpreters false
