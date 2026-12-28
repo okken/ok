@@ -590,8 +590,8 @@ $ uvx --with tox-uv tox -e py315t    # free-threaded 3.15
 ```
 
 Versions that aren't installed are skipped. The `tests` GitHub workflow runs
-the same tox environments: all of them on Linux, and 3.11, 3.15 and 3.15t
-on macOS and Windows.
+the same tox environments: all of them on Linux, 3.11, 3.15 and 3.15t on
+Windows, and only 3.15t on macOS (run tox on a Mac for the rest).
 
 ### Speed checks
 
