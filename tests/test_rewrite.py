@@ -241,6 +241,7 @@ def pytest_sessionfinish(session):
 def test_messages_match_pytest(tmp_path):
     import importlib.util
     import json
+    import os
     import re
     import subprocess
     import sys
@@ -250,14 +251,16 @@ def test_messages_match_pytest(tmp_path):
     write(tmp_path, {"conftest.py": _COLLECT_MESSAGES})
     for name, source in SAME_AS_PYTEST.items():
         (tmp_path / f"test_{name}.py").write_text(source)
+    # On CI, pytest shows fuller diffs than it does by default; ok matches the default.
+    env = {k: v for k, v in os.environ.items() if k not in ("CI", "BUILD_NUMBER")}
     subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly", str(tmp_path)],
-        cwd=tmp_path, capture_output=True, text=True, timeout=120,
+        cwd=tmp_path, capture_output=True, text=True, timeout=120, env=env,
     )
     theirs = json.loads((tmp_path / "messages.json").read_text())
 
     def same_shape(text):  # addresses and module names differ between the two runs
-        text = re.sub(r" at 0x[0-9a-f]+>", ">", text)
+        text = re.sub(r" at 0x[0-9a-fA-F]+>", ">", text)
         return re.sub(r"<(?:\w+\.)+(\w+) object>", r"<\1 object>", text)
 
     for name, source in SAME_AS_PYTEST.items():
