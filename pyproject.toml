@@ -24,3 +24,18 @@ ok = "ok.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.coverage.run]
+source_pkgs = ["ok"]
+branch = true
+parallel = true
+# Workers are forked or spawned and leave with os._exit, and some tests run
+# ok in a subprocess: these patches let coverage measure all of them.
+patch = ["subprocess", "_exit"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+
+[tool.coverage.html]
+directory = "htmlcov"
