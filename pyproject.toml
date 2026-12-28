@@ -4,17 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ok"
-version = "0.2.0.dev0"
-description = "ok: a small, fast, streaming test runner for Python"
+version = "0.3.0"
+description = "ok: a small, fast, test runner for Python"
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT" 
 authors = [{ name = "Brian Okken" }]
 requires-python = ">=3.11"
 dependencies = []
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3 :: Only",
     "Topic :: Software Development :: Testing",
 ]
