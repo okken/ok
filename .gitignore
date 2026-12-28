@@ -7,3 +7,7 @@ dist/
 venv/
 .coverage
 .envrc.local
+# Brian's own Cards setup for agents (see CLAUDE.local.md), not part of ok
+.envrc
+CLAUDE.local.md
+.claude/settings.local.json
