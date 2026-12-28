@@ -114,7 +114,13 @@ def find_ini(start: str) -> tuple[str, str | None, dict[str, Any]]:
 def _read_ini(path: str) -> dict[str, Any] | None:
     name = os.path.basename(path)
     if name == "pyproject.toml":
-        import tomllib
+        try:
+            import tomllib
+        except ImportError:  # Python 3.10: pytest itself depends on tomli there
+            try:
+                import tomli as tomllib
+            except ImportError:
+                return None
 
         with open(path, "rb") as f:
             data = tomllib.load(f)
