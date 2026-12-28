@@ -2,10 +2,11 @@ name: tests
 
 # ok's own tests, through the same tox envs as `tox` runs locally: every
 # supported Python on Linux, plus the free-threaded 3.14t and 3.15t; the
-# oldest, newest and newest free-threaded on Windows. macOS runs only 3.15t
-# for now: GitHub's macOS runners queue for a long time, and development
-# happens on a Mac, where tox covers the rest. Add the others back when
-# development slows down.
+# oldest, newest and newest free-threaded on Windows. macOS runs only 3.15t,
+# and not on pull requests: only on pushes to main, weekly, and by hand.
+# GitHub's macOS runners queue for a long time, and development happens on a
+# Mac, where tox covers every version. Add macOS back to pull requests, and
+# the other versions, when development slows down.
 # macOS shares the fork-based workers with Linux but differs underneath
 # (kqueue, /var being a symlink to /private/var). Windows has its own workers
 # (multiprocessing with spawn). Changes to docs alone (Markdown, docs/,
@@ -23,6 +24,9 @@ on:
       - "**.md"
       - "docs/**"
       - LICENSE
+  schedule:
+    - cron: "17 6 * * 1"  # Mondays, for macOS, which pull requests skip
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -42,7 +46,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS only off pull requests (see the top).
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
         python: ["3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t"]
         exclude:
           - {os: macos-latest, python: "3.11"}
