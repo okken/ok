@@ -183,19 +183,24 @@ def test_teardown_error_is_reported(tmp_path):
 
 
 def test_module_fixture_runs_once_per_module_with_workers(tmp_path):
+    # Each run of the fixture leaves its own marker file. Workers appending to
+    # one shared file raced on Windows, where appends from several processes
+    # can overwrite each other.
     fixture = (
-        "import ok, os\n\n"
+        "import ok, os, tempfile\n\n"
         "@ok.fixture(scope='module')\n"
         "def counted():\n"
-        "    with open(os.path.join(os.path.dirname(__file__), 'count.txt'), 'a') as f:\n"
-        "        f.write(os.path.basename(__file__) + '\\n')\n"
+        "    fd, _ = tempfile.mkstemp(prefix=os.path.basename(__file__) + '.', suffix='.ran',\n"
+        "                             dir=os.path.dirname(__file__))\n"
+        "    os.close(fd)\n"
         "    return 1\n"
     )
     body = fixture + "".join(f"\ndef test_{i}(counted): pass\n" for i in range(20))
     write(tmp_path, {f"test_{m}.py": body for m in "abcd"})
     code, out = run_ok(tmp_path, "-n4")
     assert code == 0, out
-    assert sorted((tmp_path / "count.txt").read_text().split()) == ["test_a.py", "test_b.py", "test_c.py", "test_d.py"]
+    runs = sorted(p.name.split(".py.")[0] + ".py" for p in tmp_path.glob("*.ran"))
+    assert runs == ["test_a.py", "test_b.py", "test_c.py", "test_d.py"]
 
 
 def test_crash_inside_a_kept_together_file_runs_the_rest_of_it(tmp_path):
