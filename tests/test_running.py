@@ -409,3 +409,34 @@ def test_multiprocessing_workers_still_work_when_asked_for(tmp_path):
     assert code == 1, out
     assert "died (exit code 3)" in out
     assert "55 passed" in out
+
+
+def test_windows_pipe_end_after_last_message_is_eof():
+    # On Windows a worker's closed pipe makes recv() raise EOFError but poll()
+    # raise BrokenPipeError. Either way the messages already read are kept and
+    # the worker counts as gone, instead of ok itself crashing.
+    from ok.runner import _Inbox
+
+    class Conn:
+        def __init__(self, msgs, poll_error):
+            self.msgs, self.poll_error = list(msgs), poll_error
+
+        def fileno(self):
+            return -1
+
+        def recv(self):
+            if not self.msgs:
+                raise EOFError
+            return self.msgs.pop(0)
+
+        def poll(self):
+            if self.msgs:
+                return True
+            raise self.poll_error
+
+    inbox = _Inbox(Conn([("result", 1), ("done", [])], BrokenPipeError(109, "The pipe has been ended")))
+    assert inbox._read_connection() == [("result", 1), ("done", [])]
+    assert inbox.eof
+    inbox = _Inbox(Conn([], BrokenPipeError()))
+    assert inbox._read_connection() == []
+    assert inbox.eof
