@@ -47,14 +47,8 @@ TEMPLATE_END
 
 -->
 
-## [Unreleased]
+## [0.3.1] - 29-Dec-2026
 
-### Migration Notes
-
-- Replace `check.equal(a, b)` and the other `check` methods with an `assert`
-  in a `with check:` block, `check.raises(X)` with
-  `with check, ok.raises(X):`, and `check.fail(msg)` with
-  `with check: assert False, msg`
 
 ### Removed
 
@@ -62,6 +56,13 @@ TEMPLATE_END
   `check.is_in` and the rest), `check.raises`, `check.fail`,
   `check.any_failures` and `check.func`. `with check:` and
   `with check("why"):` stay
+
+### Migration Notes
+
+- Replace `check.equal(a, b)` and the other `check` methods with an `assert`
+  in a `with check:` block, `check.raises(X)` with
+  `with check, ok.raises(X):`, and `check.fail(msg)` with
+  `with check: assert False, msg`
 
 ## [0.3.0] - 28-Dec-2026
 

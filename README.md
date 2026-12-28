@@ -1,6 +1,8 @@
 # ok
 
-`ok` is a small, fast test runner for Python. It is an early prototype.
+`ok` is a small, fast test runner for Python. 
+
+It is an early prototype. 
 
 It is not pytest, and does not try to be compatible with it, but if you know
 pytest most of it will look familiar: plain `assert`, fixtures, `conftest.py`,
@@ -17,6 +19,11 @@ What's different:
 
 See [ok compared to pytest](docs/ok-vs-pytest.md) for a feature-by-feature
 table and timings.
+
+## Pre-Alpha State 
+
+I'm still playing with the interface and stuff might change.  
+However, if you are trying it out and I change something, and it annoys you, please (politely) let me know, and I'll reconsider.
 
 ## Install (from a checkout)
 
