@@ -113,7 +113,7 @@ def test_import_error_reported_per_test(tmp_path):
     write(tmp_path, {"test_a.py": "import not_a_module\n\ndef test_a(): pass\n\ndef test_b(): pass\n"})
     code, out = run_ok(tmp_path, "-n0")
     assert code == 1
-    assert "2 error" in out
+    assert "2 errors" in out
     assert "ModuleNotFoundError" in out
 
 

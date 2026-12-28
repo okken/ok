@@ -80,7 +80,8 @@ class Reporter:
         for outcome in (FAILED, ERROR, PASSED, SKIPPED, XFAILED, XPASSED, DESELECTED):
             n = summary.counts.get(outcome, 0)
             if n:
-                parts.append(self._c(f"{n} {outcome}", outcome))
+                word = "errors" if outcome == ERROR and n > 1 else outcome  # as pytest: "1 error", "2 errors"
+                parts.append(self._c(f"{n} {word}", outcome))
         if not parts:
             parts.append("no tests ran")
         line = ", ".join(parts) + f" in {summary.duration:.2f}s"

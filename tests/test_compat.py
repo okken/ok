@@ -47,7 +47,7 @@ def test_outcomes_match_pytest(tmp_path, mode):
     suite(tmp_path)
     code, out = run_ok(tmp_path, "--pytest-compat", mode)
     assert code == 1, out
-    assert "5 failed, 3 error, 29 passed, 5 skipped, 3 xfailed, 1 xpassed" in out, out
+    assert "5 failed, 3 errors, 29 passed, 5 skipped, 3 xfailed, 1 xpassed" in out, out
 
 
 def test_ids_match_pytest(tmp_path):

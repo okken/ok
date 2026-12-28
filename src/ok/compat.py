@@ -1524,6 +1524,9 @@ class CompatExecutor(Executor):
                         raise KeyboardInterrupt from e
                     outcome = kind or FAILED
                     longrepr = str(e) if kind in (SKIPPED, XFAILED) else _format_exc(e, "call")
+            if xfail is None and len(node.own_markers) > len(all_marks):
+                # As in pytest: a fixture or the test may have added an xfail mark while running.
+                xfail = self._xfail(node, node.own_markers, ctx)
             if xfail is not None and outcome in (PASSED, FAILED, ERROR):
                 outcome, longrepr = self._apply_xfail(xfail, outcome, longrepr, exc_info)
             errors = self.manager.finish("function")
