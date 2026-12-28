@@ -73,8 +73,8 @@ def test_rounding():
   time; see [Shared resources](#shared-resources).
 * Built-in fixtures: `tmp_path`, `check`.
 * A test that is known to fail can say so; see [Expected failures](#expected-failures).
-* Failing asserts show the test's local variables, or explain themselves with
-  `--assert=rewrite`; see [Failing asserts](#failing-asserts).
+* Failing asserts show your message and the test's local variables, or explain
+  themselves with `--assert=rewrite`; see [Failing asserts](#failing-asserts).
 
 ### Parametrized fixtures
 
@@ -162,9 +162,40 @@ That runs `test_pair[sqlite]` and `test_pair[postgres]`, never a sqlite
 
 ### Failing asserts
 
+By default, ok runs your `assert` statements as you wrote them. A failure
+shows the line, your message and the test's local variables:
+
+```python
+def test_double():
+    result = double(2)
+    assert result == 5, f"double(2) gave {result}, expected 5"
+```
+
+```
+_____ FAILED test_math.py::test_double
+[call]
+  File "test_math.py", line 6, in test_double
+    assert result == 5, f"double(2) gave {result}, expected 5"
+AssertionError: double(2) gave 4, expected 5
+locals:
+    result = 4
+```
+
+Without a message, that would say only `AssertionError`, so write one that
+tells the reader what went wrong:
+
+* Put the actual value in it. `f"Bad {user.name=}"` gives
+  `Bad user.name='Bob'`, name and value both.
+* It matters most for attributes and function calls, like `user.name` or
+  `len(items)`, because the list of local variables doesn't show their values.
+* The message is only built when the assert fails, so it costs nothing when
+  the test passes.
+
+#### Rewritten asserts
+
 With `ok --assert=rewrite`, ok rewrites the `assert` statements in test
 files and `conftest.py` as it imports them, so a failure shows the values
-involved, in pytest's format:
+involved without a message, in pytest's format:
 
 ```
 _____ FAILED test_math.py::test_double
@@ -182,8 +213,7 @@ first time a file is run after an edit: about 0.13 ms per assert, roughly
 2.4 times less than pytest's own rewriting. With the cache in place, runs
 take as long as without rewriting.
 
-It is off by default, where a failing assert shows the test's local
-variables instead, and on by default with `--pytest-compat`, since pytest
+It is off by default, and on by default with `--pytest-compat`, since pytest
 suites expect it. `--assert=plain` turns it off in either mode, and
 `OK_DONT_REWRITE` (or `PYTEST_DONT_REWRITE`) in a module's docstring leaves
 that module alone. Helper modules that aren't test files are left alone.
@@ -207,8 +237,8 @@ def test_bad_age():
 * `match` (a string or a compiled pattern) is searched for in `str(exception)`.
 * `.value` is the exception, once the block ends.
 
-To record the failure and let the test go on, use
-[`check.raises`](#soft-checks) instead.
+To record the failure and let the test go on, put it inside a
+[`with check:`](#soft-checks) block.
 
 ### Soft checks
 
@@ -216,38 +246,36 @@ An `assert` stops the test. A check records the failure and lets the test
 keep going, so one run shows everything that's wrong:
 
 ```python
+import ok
 from ok import check
 
 
 def test_user(user):
     assert user is not None          # stop here if there's no user
-    check.equal(user.name, "Ada")
-    check.is_in("admin", user.roles, "needs admin")
     with check:
-        assert user.age > 18         # any exception in the block is recorded
-    with check.raises(PermissionError):
+        assert user.name == "Ada", f"Bad {user.name=}"
+    with check("needs admin"):       # a label for whatever goes wrong in the block
+        assert "admin" in user.roles
+    with check, ok.raises(PermissionError):
         user.delete_account()
 ```
 
 ```
 _____ FAILED test_users.py::test_user
-check failed: 'Bob' == 'Ada'
-  test_users.py:6 in test_user -> check.equal(user.name, "Ada")
-check failed: AssertionError
-  test_users.py:9 in test_user -> assert user.age > 18         # any exception in the block is recorded
+check failed: AssertionError: Bad user.name='Bob'
+  test_users.py:8 in test_user -> assert user.name == "Ada", f"Bad {user.name=}"
+      user = <User Bob>
+check failed: AssertionError: did not raise PermissionError
+  test_users.py:11 in test_user -> with check, ok.raises(PermissionError):
       user = <User Bob>
 2 failed checks
 ```
 
-* Helpers return `True`/`False`: `equal`, `not_equal`, `is_`, `is_not`,
-  `is_true`, `is_false`, `is_none`, `is_not_none`, `is_in`, `is_not_in`,
-  `is_instance`, `is_not_instance`, `almost_equal`, `not_almost_equal`,
-  `greater`, `greater_equal`, `less`, `less_equal`, `between`. Each takes an
-  optional message as its last argument.
-* `with check("why"):` adds a message to a block. `check.raises(...)` gives
-  back an object whose `.value` is the exception. `check.fail(msg)` records a
-  failure, `check.any_failures()` says whether one happened yet, and
-  `@check.func` turns a helper that uses `assert` into a soft check.
+* Any exception in the block is recorded, not just a failed `assert`. The
+  first one ends the block, so give each thing you want checked its own.
+* Put values in the assert's message, as above; see
+  [Failing asserts](#failing-asserts). `with check("why"):` labels the whole
+  block, whatever exception it raises.
 * Checks count from fixture setup through teardown, and from threads the test
   starts. `ok.skip()`, `KeyboardInterrupt` and `SystemExit` pass straight
   through a check block. A test with a failed check fails even if it later

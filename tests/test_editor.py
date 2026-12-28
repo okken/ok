@@ -42,7 +42,8 @@ SUITE = {
             pass
 
         def test_checks():
-            check.equal(1, 2)
+            with check:
+                assert 1 == 2, "soft"
             assert 0, "boom"
     """,
 }
@@ -165,7 +166,7 @@ def test_run_json(tmp_path, mode):
 
     checks = results["test_a.py::test_checks"]
     assert [(f["message"], f["line"]) for f in checks["failures"]] == [
-        ("check failed: 1 == 2", 23), ("AssertionError: boom", 24),
+        ("check failed: AssertionError: soft", 24), ("AssertionError: boom", 25),
     ]
     assert results["test_a.py::test_n[pg-three]"]["outcome"] == "xfailed"
     assert results["test_a.py::test_n[pg-three]"]["message"] == "bug 3"
