@@ -1,0 +1,61 @@
+name: tests
+
+# ok's own tests, through the same tox envs as `tox` runs locally: every
+# supported Python on Linux, the oldest and newest on macOS and Windows.
+# macOS shares the fork-based workers with Linux but differs underneath
+# (kqueue, /var being a symlink to /private/var). Windows has its own workers
+# (multiprocessing with spawn); its jobs may fail without failing the run
+# until the suite passes there. Changes to docs alone (Markdown, docs/,
+# LICENSE) skip it.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - LICENSE
+  pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - LICENSE
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tox:
+    name: ${{ matrix.os }} / py${{ matrix.python }}${{ matrix.os == 'windows-latest' && ' (allowed to fail)' || '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.11", "3.12", "3.13", "3.14"]
+        exclude:
+          - {os: macos-latest, python: "3.12"}
+          - {os: macos-latest, python: "3.13"}
+          - {os: windows-latest, python: "3.12"}
+          - {os: windows-latest, python: "3.13"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install tox
+        run: uv tool install tox --with tox-uv
+      - name: Run tox
+        env:
+          PY: ${{ matrix.python }}
+        run: tox -e "py${PY//./}" --skip-missing-interpreters false

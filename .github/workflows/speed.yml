@@ -1,10 +1,15 @@
 name: speed
 
 # Fails a pull request when ok gets slower than the branch it targets, or
-# slower than pytest. See "Speed checks" in the README.
+# slower than pytest. See "Speed checks" in the README. Changes to docs
+# alone (Markdown, docs/, LICENSE) skip it.
 
 on:
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - LICENSE
 
 permissions:
   contents: read

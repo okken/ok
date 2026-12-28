@@ -30,7 +30,18 @@ import time
 ALLOWANCE = 0.5  # seconds over the run without crashes
 STALL = 30.0  # a run still going after this long has stalled
 
-SEGFAULT = "import ctypes\n    ctypes.string_at(0)\n"
+# On macOS, first unhook the crash reporter from this process, so the
+# segfault doesn't pop up a "Python quit unexpectedly" dialog. The process
+# still dies of SIGSEGV. The arguments: exception types 1-13, no port,
+# EXCEPTION_DEFAULT, THREAD_STATE_NONE (5 on arm64, 13 on x86_64).
+SEGFAULT = """import ctypes, platform, sys
+    if sys.platform == "darwin":
+        libc = ctypes.CDLL(None)
+        task = ctypes.c_uint.in_dll(libc, "mach_task_self_").value
+        flavor = 5 if platform.machine() == "arm64" else 13
+        libc.task_set_exception_ports(task, 0x3FFE, 0, 1, flavor)
+    ctypes.string_at(0)
+"""
 EXIT = "import os\n    os._exit(3)\n"
 PASS = "pass\n"
 
