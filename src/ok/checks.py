@@ -28,6 +28,7 @@ from _thread import allocate_lock
 TYPE_CHECKING = False  # typing costs ~5ms to import; only type checkers need it
 
 if TYPE_CHECKING:
+    from re import Pattern
     from types import FrameType, TracebackType
     from typing import Any, Callable, Container, TypeVar
 
@@ -259,6 +260,62 @@ class _Raises:
         return True
 
 
+def _expect_exception_classes(expected, who: str) -> None:
+    if not (isinstance(expected, type) and issubclass(expected, BaseException)) and not (
+        isinstance(expected, tuple)
+        and expected
+        and all(isinstance(e, type) and issubclass(e, BaseException) for e in expected)
+    ):
+        raise TypeError(f"{who} needs exception classes, got {expected!r}")
+
+
+class _HardRaises:
+    __slots__ = ("expected", "match", "info")
+
+    def __init__(self, expected, match):
+        self.expected = expected
+        self.match = match
+        self.info = Raised()
+
+    def __enter__(self) -> Raised:
+        return self.info
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        __tracebackhide__ = True
+        names = _names(self.expected)
+        if exc_type is None:
+            raise AssertionError(f"did not raise {names}")
+        if not issubclass(exc_type, self.expected):
+            return False  # not what was expected: let it through as it is
+        if self.match is not None:
+            import re  # only when asked for
+
+            if not re.search(self.match, str(exc)):
+                pattern = getattr(self.match, "pattern", self.match)
+                raise AssertionError(f"{exc_type.__name__}: {str(exc)!r} does not match {pattern!r}") from exc
+        self.info.value = exc
+        return True
+
+
+def raises(
+    expected: type[BaseException] | tuple[type[BaseException], ...],
+    *,
+    match: str | Pattern[str] | None = None,
+) -> _HardRaises:
+    """``with ok.raises(ValueError):`` fails the test, right there, unless the
+    block raises ``expected`` (a class or a tuple of them).
+
+    A different exception passes through unchanged. ``match`` is a regular
+    expression that must be found in ``str(exception)``. The object it gives
+    back holds the exception in ``.value``. For a failure that lets the test
+    go on, use ``check.raises``.
+    """
+    _expect_exception_classes(expected, "ok.raises()")
+    if match is not None and not isinstance(match, str) and not hasattr(match, "search"):
+        raise TypeError(f"ok.raises(match=...) takes a string or a compiled pattern, got {match!r}")
+    return _HardRaises(expected, match)
+
+
 def _names(expected) -> str:
     if isinstance(expected, tuple):
         return " or ".join(e.__name__ for e in expected)
@@ -291,12 +348,7 @@ class Check:
     def raises(self, expected: type[BaseException] | tuple[type[BaseException], ...], msg: str = "") -> _Raises:
         """Like ``pytest.raises``, but a missing or wrong exception is a failed
         check, not the end of the test. ``.value`` holds the exception."""
-        if not (isinstance(expected, type) and issubclass(expected, BaseException)) and not (
-            isinstance(expected, tuple)
-            and expected
-            and all(isinstance(e, type) and issubclass(e, BaseException) for e in expected)
-        ):
-            raise TypeError(f"check.raises() needs exception classes, got {expected!r}")
+        _expect_exception_classes(expected, "check.raises()")
         return _Raises(expected, msg)
 
     # -- control --

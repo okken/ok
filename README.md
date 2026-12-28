@@ -188,6 +188,28 @@ suites expect it. `--assert=plain` turns it off in either mode, and
 `OK_DONT_REWRITE` (or `PYTEST_DONT_REWRITE`) in a module's docstring leaves
 that module alone. Helper modules that aren't test files are left alone.
 
+### Expected exceptions
+
+`ok.raises` fails the test unless its block raises the given exception:
+
+```python
+import ok
+
+def test_bad_age():
+    with ok.raises(ValueError, match="must be positive") as raised:
+        User(age=-1)
+    assert "age" in str(raised.value)
+```
+
+* It takes an exception class or a tuple of them; subclasses count.
+* A block that raises nothing fails the test at the `with` line: `AssertionError: did not raise ValueError`.
+* A different exception passes through unchanged, as if `ok.raises` weren't there.
+* `match` (a string or a compiled pattern) is searched for in `str(exception)`.
+* `.value` is the exception, once the block ends.
+
+To record the failure and let the test go on, use
+[`check.raises`](#soft-checks) instead.
+
 ### Soft checks
 
 An `assert` stops the test. A check records the failure and lets the test
@@ -564,7 +586,7 @@ timings on real projects' suites.
 
 * Run-time parametrization driven by fixtures (a fixture deciding how many
   cases a test has).
-* Test classes, custom marks, `raises` (there is `check.raises`).
+* Test classes, custom marks.
 * Starting tests in the main process while workers spin up.
 * Tearing down a module fixture when its module is done, not when the worker
   ends.
