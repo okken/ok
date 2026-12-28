@@ -6,9 +6,22 @@ import argparse
 import os
 import sys
 
-from ok import __version__
 from ok.report import Reporter
 from ok.runner import Options, run
+
+
+class _Version(argparse.Action):
+    """--version, looking the version up only when it's asked for."""
+
+    def __init__(self, option_strings, dest, **kwargs):
+        super().__init__(option_strings, dest=argparse.SUPPRESS, default=argparse.SUPPRESS, nargs=0,
+                         help="show ok's version and exit")
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        import ok
+
+        print(f"ok {ok.__version__}")
+        parser.exit()
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -68,7 +81,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="rewrite: explain failed asserts in test files and conftest.py; plain: leave asserts alone "
         "(default: plain, or rewrite with --pytest-compat)",
     )
-    p.add_argument("--version", action="version", version=f"ok {__version__}")
+    p.add_argument("--version", action=_Version)
     return p.parse_args(argv)
 
 
