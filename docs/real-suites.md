@@ -14,7 +14,7 @@ machine and date always belong together.
 
 ## Rerunning it
 
-You need git, Python 3.10 or newer (the one you run the script with is the
+You need git, Python 3.11 or newer (the one you run the script with is the
 one each project's environment uses), and a Rust toolchain for Pydantic,
 which builds pydantic-core from source (`rustup`, or `brew install rust` on
 macOS). uv 0.8 or newer is used when it's on your PATH; otherwise the

@@ -578,7 +578,7 @@ ok tests itself:
 $ ok tests
 ```
 
-To run the tests on every supported Python (3.10 through 3.14), use
+To run the tests on every supported Python (3.11 through 3.14), use
 [tox](https://tox.wiki). With [uv](https://docs.astral.sh/uv/) you don't
 need to install anything first; tox-uv makes the environments fast to build:
 
