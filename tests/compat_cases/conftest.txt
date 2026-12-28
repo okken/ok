@@ -1,0 +1,18 @@
+import pytest
+calls = []
+def pytest_addoption(parser):
+    parser.addoption("--slow", action="store_true", help="run slow")
+@pytest.fixture(scope="session")
+def sess():
+    calls.append("sess")
+    return "S"
+@pytest.fixture
+def base():
+    return "base"
+@pytest.fixture(params=[1, 2], ids=["one", "two"])
+def num(request):
+    return request.param * 10
+@pytest.fixture(autouse=True)
+def auto(request):
+    request.node.auto_seen = True
+    yield

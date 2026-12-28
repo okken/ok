@@ -1,0 +1,199 @@
+import logging, sys, warnings
+import pytest
+from .helpers import VALUE
+from tests.helpers import VALUE as V2
+
+def test_relative_import():
+    assert VALUE == V2 == 42
+
+@pytest.fixture
+def base(base):
+    return base + "+override"
+
+def test_override(base):
+    assert base == "base+override"
+
+def test_fixture_param(num, sess):
+    assert num in (10, 20) and sess == "S"
+
+@pytest.fixture(scope="module")
+def mod_counter():
+    return []
+
+@pytest.mark.parametrize("x", [1, 2, 3])
+def test_module_fixture_shared(mod_counter, x):
+    mod_counter.append(x)
+    assert len(mod_counter) == x
+
+@pytest.fixture
+def indirect_fx(request):
+    return request.param * 2
+
+@pytest.mark.parametrize("indirect_fx", [1, 5], indirect=True)
+def test_indirect(indirect_fx):
+    assert indirect_fx in (2, 10)
+
+def test_raises_and_approx():
+    with pytest.raises(ZeroDivisionError, match="division"):
+        1 / 0
+    assert 0.1 + 0.2 == pytest.approx(0.3)
+
+def test_warns():
+    with pytest.warns(DeprecationWarning):
+        warnings.warn("x", DeprecationWarning)
+
+def test_warning_is_error():
+    warnings.warn("boom", UserWarning)
+
+def test_ignored_warning():
+    warnings.warn("ignored-message", UserWarning)
+
+@pytest.mark.filterwarnings("ignore::UserWarning")
+def test_mark_filterwarnings():
+    warnings.warn("boom", UserWarning)
+
+@pytest.mark.skip(reason="nope")
+def test_skip():
+    assert 0
+
+@pytest.mark.skipif(sys.platform != "nothing", reason="always")
+def test_skipif():
+    assert 0
+
+@pytest.mark.skipif("sys.platform == 'nothing'")
+def test_skipif_string_false():
+    pass
+
+@pytest.mark.xfail(reason="known")
+def test_xfail():
+    assert 0
+
+@pytest.mark.xfail(strict=False)
+def test_xpass():
+    pass
+
+@pytest.mark.xfail
+def test_xpass_strict():
+    pass
+
+@pytest.mark.xfail(raises=KeyError)
+def test_xfail_wrong_exception():
+    raise ValueError()
+
+def test_imperative_skip():
+    pytest.skip("later")
+
+def test_imperative_xfail():
+    pytest.xfail("later")
+
+def test_fail():
+    pytest.fail("bad")
+
+def test_failing_assert():
+    assert 1 == 2
+
+def test_monkeypatch(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "fake")
+    assert sys.platform == "fake"
+
+def test_monkeypatch_undone():
+    assert sys.platform != "fake"
+
+def test_capsys(capsys):
+    print("hello")
+    assert capsys.readouterr().out == "hello\n"
+
+def test_caplog(caplog):
+    logging.getLogger("x").warning("warned")
+    logging.getLogger("x").info("info hidden")
+    assert caplog.messages == ["warned"]
+    caplog.set_level(logging.INFO)
+    logging.getLogger("x").info("now shown")
+    assert "now shown" in caplog.text
+
+def test_recwarn(recwarn):
+    warnings.warn("rw", UserWarning)
+    assert len(recwarn) == 1
+
+def test_tmp_path(tmp_path):
+    (tmp_path / "f").write_text("x")
+    assert (tmp_path / "f").read_text() == "x"
+
+def test_request_stuff(request, pytestconfig):
+    assert request.node.name == "test_request_stuff"
+    assert request.node.auto_seen
+    assert request.config.getoption("--slow") is False
+    assert pytestconfig is request.config
+    assert request.getfixturevalue("base") == "base+override"
+    done = []
+    request.addfinalizer(lambda: done.append(1))
+
+@pytest.mark.usefixtures("sess")
+class TestClass:
+    @pytest.fixture(autouse=True)
+    def setup(self):
+        self.value = 7
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def cls_list(cls):
+        return []
+
+    def test_one(self, cls_list):
+        cls_list.append(1)
+        assert self.value == 7
+
+    def test_two(self, cls_list):
+        cls_list.append(2)
+        assert cls_list == [1, 2]
+
+    @pytest.mark.parametrize("p", ["a", "b"])
+    def test_param(self, p):
+        assert p in "ab"
+
+    @staticmethod
+    def test_static():
+        pass
+
+
+class Base:
+    def test_inherited(self):
+        assert self.value == 3
+
+class TestChild(Base):
+    value = 3
+
+pytestmark = pytest.mark.filterwarnings("ignore:module-level:UserWarning")
+
+def test_module_mark():
+    warnings.warn("module-level", UserWarning)
+
+@pytest.mark.parametrize("a,b", [pytest.param(1, 1, id="eq"), pytest.param(1, 2, marks=pytest.mark.xfail)])
+def test_param_marks(a, b):
+    assert a == b
+
+@pytest.mark.parametrize("e", [])
+def test_empty_params(e):
+    pass
+
+@pytest.fixture
+def broken():
+    raise RuntimeError("fixture broke")
+
+def test_setup_error(broken):
+    pass
+
+@pytest.fixture
+def bad_teardown():
+    yield
+    raise RuntimeError("teardown broke")
+
+def test_teardown_error(bad_teardown):
+    pass
+
+def test_missing_fixture(not_a_fixture):
+    pass
+
+async def helper():
+    return 1
+
