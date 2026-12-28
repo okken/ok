@@ -15,11 +15,13 @@ def clean_env(**extra):
     """A bare environment for running ok in a subprocess, plus ``extra``.
 
     Windows needs SYSTEMROOT even so: without it Python can't load Winsock,
-    and importing asyncio fails (WinError 10106).
+    and importing asyncio fails (WinError 10106). COVERAGE_* variables pass
+    through so ``tox -e coverage`` measures the subprocess too.
     """
     env = {"NO_COLOR": "1", "PATH": ""}
     if "SYSTEMROOT" in os.environ:
         env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+    env.update({k: v for k, v in os.environ.items() if k.startswith("COVERAGE_")})
     return {**env, **extra}
 
 

@@ -587,6 +587,7 @@ need to install anything first; tox-uv makes the environments fast to build:
 $ uvx --with tox-uv tox -p auto      # all versions, in parallel
 $ uvx --with tox-uv tox -e py312     # one version
 $ uvx --with tox-uv tox -e py315t    # free-threaded 3.15
+$ uvx --with tox-uv tox -e coverage  # coverage report, plus htmlcov/index.html
 ```
 
 Versions that aren't installed are skipped. The `tests` GitHub workflow runs
