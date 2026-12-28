@@ -359,12 +359,15 @@ class _Inbox:
         return msgs
 
     def _read_connection(self) -> list:
+        # Windows: once the worker's end is closed, recv() raises EOFError but
+        # poll() raises BrokenPipeError (an OSError). Both mean the worker is
+        # gone, whether it finished or crashed; keep what it sent before that.
         msgs = []
         try:
             msgs.append(self.conn.recv())
             while self.conn.poll():
                 msgs.append(self.conn.recv())
-        except EOFError:
+        except (EOFError, OSError):
             self.eof = True
         return msgs
 

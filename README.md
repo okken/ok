@@ -589,7 +589,7 @@ $ uvx --with tox-uv tox -e py312     # one version
 
 Versions that aren't installed are skipped. The `tests` GitHub workflow runs
 the same tox environments: every version on Linux, and 3.11 and 3.14 on
-macOS and Windows. The Windows jobs are allowed to fail for now.
+macOS and Windows.
 
 ### Speed checks
 
