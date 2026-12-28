@@ -2,12 +2,21 @@ name: tests
 
 # ok's own tests on every supported Python, through the same tox envs as
 # `tox` runs locally. macOS is here for path quirks such as /var being a
-# symlink to /private/var.
+# symlink to /private/var. Changes to docs alone (Markdown, docs/, LICENSE)
+# skip it.
 
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - LICENSE
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - LICENSE
 
 permissions:
   contents: read
