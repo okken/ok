@@ -1,0 +1,11 @@
+# Keeps the actions in .github/workflows up to date. Dependabot opens one PR
+# a week with every action that has a new version, grouped together.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
