@@ -539,7 +539,8 @@ def reprcompare(op: str, left: Any, right: Any, default: str) -> str:
         lines = None
     if not lines:
         return default
-    summary = f"{saferepr(left, 120)} {op} {saferepr(right, 120)}"
+    maxsize = (80 - 15 - len(op) - 2) // 2  # as pytest: 15 for the indent, a space each side of op
+    summary = f"{saferepr(left, maxsize)} {op} {saferepr(right, maxsize)}"
     return "\n~".join([summary, "", *lines])
 
 
@@ -555,25 +556,59 @@ def _compare_detail(op: str, left: Any, right: Any) -> list[str] | None:
         if isinstance(left, dict) and isinstance(right, dict):
             return _diff_dict(left, right) + [more]
     elif op == "not in" and isinstance(left, str) and isinstance(right, str):
-        i = right.find(left)
-        return [f"{saferepr(left)} is contained here:", f"  {saferepr(right)}", "  " + " " * (i + 1) + "^" * len(saferepr(left)[1:-1])]
+        return _notin_text(left, right)
     return None
 
 
 def _diff_text(left: str, right: str) -> list[str]:
-    lines = [line.rstrip("\n") for line in difflib.ndiff(right.splitlines(True), left.splitlines(True))]
+    """pytest's text diff at default verbosity, cut at 40 lines."""
+    lines = []
+    i = 0
+    for i in range(min(len(left), len(right))):
+        if left[i] != right[i]:
+            break
+    if i > 42:
+        i -= 10  # keep some context
+        lines.append(f"Skipping {i} identical leading characters in diff, use -v to show")
+        left, right = left[i:], right[i:]
+    if len(left) == len(right):
+        for i in range(1, len(left) + 1):
+            if left[-i] != right[-i]:
+                break
+        if i > 42:
+            i -= 10
+            lines.append(f"Skipping {i} identical trailing characters in diff, use -v to show")
+            left, right = left[:-i], right[:-i]
+    if left.isspace() or right.isspace():
+        left, right = repr(left), repr(right)
+        lines.append("Strings contain only whitespace, escaping them using repr()")
+    # right is the expected text that left is compared against, as in pytest
+    lines += [line.strip("\n") for line in difflib.ndiff(right.splitlines(True), left.splitlines(True))]
     return lines[:40] + (["...diff cut at 40 lines"] if len(lines) > 40 else [])
+
+
+def _notin_text(term: str, text: str) -> list[str]:
+    """Where ``term`` is in ``text``: the diff against ``text`` without it, as pytest shows it."""
+    i = text.find(term)
+    lines = [f"{saferepr(term, 42)} is contained here:"]
+    for line in _diff_text(text, text[:i] + text[i + len(term):]):
+        if line.startswith(("Skipping", "- ")):
+            continue
+        lines.append("  " + line[2:] if line.startswith("+ ") else line)
+    return lines
 
 
 def _diff_sequence(left, right) -> list[str]:
     for i, (a, b) in enumerate(zip(left, right)):
         if a != b:
             return [f"At index {i} diff: {saferepr(a)} != {saferepr(b)}"]
-    if len(left) > len(right):
-        return [f"Left contains {len(left) - len(right)} more items, first extra item: {saferepr(left[len(right)])}"]
-    if len(right) > len(left):
-        return [f"Right contains {len(right) - len(left)} more items, first extra item: {saferepr(right[len(left)])}"]
-    return []
+    if len(left) == len(right):
+        return []
+    side, longer, n = ("Left", left, len(right)) if len(left) > len(right) else ("Right", right, len(left))
+    extra = len(longer) - n
+    if extra == 1:
+        return [f"{side} contains one more item: {saferepr(longer[n])}"]
+    return [f"{side} contains {extra} more items, first extra item: {saferepr(longer[n])}"]
 
 
 def _diff_set(left, right) -> list[str]:
@@ -600,12 +635,18 @@ def _diff_dict(left, right) -> list[str]:
     only_left = [k for k in left if k not in right]
     if only_left:
         lines.append(f"Left contains {len(only_left)} more item{'s' if len(only_left) > 1 else ''}:")
-        lines += [f"{{{saferepr(k)}: {saferepr(left[k])}}}" for k in only_left]
+        lines += _pformat({k: left[k] for k in only_left})
     only_right = [k for k in right if k not in left]
     if only_right:
         lines.append(f"Right contains {len(only_right)} more item{'s' if len(only_right) > 1 else ''}:")
-        lines += [f"{{{saferepr(k)}: {saferepr(right[k])}}}" for k in only_right]
+        lines += _pformat({k: right[k] for k in only_right})
     return lines
+
+
+def _pformat(obj) -> list[str]:
+    import pprint  # only when a dict comparison failed
+
+    return pprint.pformat(obj).splitlines()
 
 
 def format_explanation(explanation: str) -> str:

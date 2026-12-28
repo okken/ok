@@ -204,7 +204,7 @@ def test_ids_that_match_nothing_are_errors(tmp_path, mode):
         tmp_path, mode, "test_a.py::test_nope", "test_a.py::test_pass[1]", "test_a.py::test_n[sqlite-9]",
     )
     assert code == 1
-    assert "3 error" in out
+    assert "3 errors" in out
     assert "test_a.py has no test named 'test_nope'" in out
     assert "isn't parametrized, so it has no case [1]" in out
     assert "has no case [sqlite-9]; its cases are: sqlite-1, sqlite-2, sqlite-three" in out

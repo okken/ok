@@ -120,3 +120,186 @@ def test_two_startup_functions_with_one_name(tmp_path):
     code, out = run_ok(tmp_path, "-n0", "sub")
     assert code != 0
     assert "two startup functions are named 'thing'" in out
+
+
+def test_a_test_name_rebound_to_something_else(tmp_path):
+    # Discovery reads the source, so these names look like tests until the
+    # module is imported. Then they're errors, in a run and in a listing.
+    write(tmp_path, {"test_a.py": """
+        def test_x():
+            pass
+
+        test_x = 3
+
+        def returns_none(f):
+            return None
+
+        @returns_none
+        def test_y():
+            pass
+
+        def test_fine():
+            pass
+    """})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 1
+    assert "TypeError: test_x is not a function" in out
+    assert "TypeError: test_y is not a function" in out
+    assert "2 errors, 1 passed" in out
+    code, out = run_ok(tmp_path, "--collect-only")
+    assert code != 0
+    assert "TypeError: test_x is not a function" in out
+    assert "TypeError: test_y is not a function" in out
+
+
+# -- command line mistakes --
+
+
+def test_workers_must_be_a_number(tmp_path):
+    code, out = run_ok(tmp_path, "-n", "lots")
+    assert code == 4
+    assert "ok: -n expects a number or 'auto', got 'lots'" in out
+
+
+def test_test_ids_need_a_file(tmp_path):
+    write(tmp_path, {"tests/test_a.py": "def test_x():\n    pass\n"})
+    code, out = run_ok(tmp_path, "tests::test_x")
+    assert code == 4
+    assert "ok: tests is not a file, so it can't have test ids" in out
+
+
+# -- fixtures and startup functions that yield twice --
+
+
+def test_fixture_that_yields_twice(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.fixture
+        def twice():
+            yield 1
+            yield 2
+
+        def test_it(twice):
+            pass
+    """})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 1
+    assert "fixture 'twice' yielded more than once" in out
+
+
+def test_startup_function_that_yields_twice(tmp_path):
+    write(tmp_path, {
+        "conftest.py": """
+            import ok
+
+            @ok.startup
+            def server():
+                yield "up"
+                yield "again"
+        """,
+        "test_a.py": "def test_it(server):\n    assert server == 'up'\n",
+    })
+    code, out = run_ok(tmp_path, "-n0")
+    assert code != 0
+    assert "[startup 'server' teardown] it yielded more than once" in out
+
+
+def test_fixture_that_skips_skips_the_test(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.fixture
+        def gpu():
+            ok.skip("no GPU here")
+
+        def test_it(gpu):
+            pass
+    """})
+    code, out = run_ok(tmp_path, "-n0", "-v")
+    assert code == 0, out
+    assert "test_it SKIPPED" in out
+    assert "1 skipped" in out
+
+
+# -- errors found while listing --
+
+
+STARTUP_FAILS = {
+    "conftest.py": """
+        import ok
+
+        @ok.startup
+        def server():
+            raise RuntimeError("can't reach the server")
+    """,
+    "test_a.py": "def test_it(server):\n    pass\n",
+}
+
+
+def test_listing_reports_a_failed_startup(tmp_path):
+    write(tmp_path, STARTUP_FAILS)
+    code, out = run_ok(tmp_path, "--collect-only")
+    assert code != 0
+    assert "ERROR" in out
+    assert "can't reach the server" in out
+
+
+def test_json_reports_a_failed_startup(tmp_path):
+    import json
+
+    write(tmp_path, STARTUP_FAILS)
+    code, out = run_ok(tmp_path, "--json")
+    assert code != 0
+    events = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
+    errors = [e for e in events if e.get("event") == "error"]
+    assert errors, out
+    assert errors[0]["id"] is None
+    assert "can't reach the server" in errors[0]["details"]
+
+
+def test_listing_reports_a_badly_parametrized_fixture(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.fixture
+        @ok.parametrize("dialect", ["sqlite", "postgres"])
+        def db():
+            return 1
+
+        def test_it(db):
+            pass
+    """})
+    code, out = run_ok(tmp_path, "--collect-only")
+    assert code != 0
+    assert "fixture 'db'" in out
+    assert "parametrized on 'dialect', which it doesn't take as an argument" in out
+
+
+def test_listing_reports_two_xfails_on_one_case(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.parametrize("a", [ok.param(1, xfail="first")])
+        @ok.parametrize("b", [ok.param(2, xfail="second")])
+        def test_it(a, b):
+            pass
+    """})
+    for args in (["--collect-only"], ["-n0"]):
+        code, out = run_ok(tmp_path, *args)
+        assert code != 0, out
+        assert "gets an xfail mark from more than one ok.param" in out
+
+
+def test_deselected_lambda_shows_its_source(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.only_if(lambda n: n in (2, 3), )
+        @ok.parametrize("n", [1, 2])
+        def test_it(n):
+            pass
+    """})
+    code, out = run_ok(tmp_path, "-n0", "-v")
+    assert code == 0, out
+    assert "false: lambda n: n in (2, 3)" in out

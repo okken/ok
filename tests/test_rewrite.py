@@ -4,7 +4,7 @@ import ok
 
 from helpers import run_ok, write
 
-from ok import rewrite
+from ok import check, rewrite
 
 MODES = ["-n0", "-n2"]
 
@@ -191,3 +191,79 @@ def test_shadowed_builtins_and_module_level_asserts():
 def test_or_explains_only_operands_that_ran():
     source = "def test_it():\n    a, b = 0, []\n    assert a or b or len(b)\n"
     assert _message(source) == "assert (0 or [] or 0)\n +  where 0 = len([])"
+
+
+# Asserts whose failure message should read exactly as pytest's does.
+# test_messages_match_pytest runs each under pytest itself and compares.
+SAME_AS_PYTEST = {
+    "str_eq": "def test_it():\n    a = 'spam\\neggs'\n    assert a == 'spam\\nham'\n",
+    "str_long_common_prefix": "def test_it():\n    a = 'x' * 60 + 'abc'\n    assert a == 'x' * 60 + 'abd'\n",
+    "str_long_common_suffix": "def test_it():\n    a = 'abc' + 'y' * 60\n    assert a == 'abd' + 'y' * 60\n",
+    "str_whitespace": "def test_it():\n    assert ' ' == '  '\n",
+    "long_repr": "def test_it():\n    x = 'a' * 300\n    assert x == 'b'\n",
+    "set_eq": "def test_it():\n    assert {1, 2} == {2, 3}\n",
+    "dict_eq": "def test_it():\n    assert {'a': 1, 'b': 2, 'c': 3} == {'a': 1, 'b': 5, 'd': 4}\n",
+    "dict_two_extra": "def test_it():\n    assert {'a': 1, 'b': 2} == {}\n",
+    "seq_one_more_left": "def test_it():\n    assert [1, 2, 3] == [1, 2]\n",
+    "seq_more_right": "def test_it():\n    assert (1,) == (1, 2, 3)\n",
+    "not_in_str": "def test_it():\n    assert 'ell' not in 'hello'\n",
+    "not_in_multiline": "def test_it():\n    assert 'cat' not in 'one\\nthe cat sat\\nthree'\n",
+    "unary_not": "def test_it():\n    x = [1]\n    assert not x\n",
+    "unary_neg": "def test_it():\n    x = 3\n    assert -x > 0\n",
+    "call_star_and_keyword": "def f(*a, **k):\n    return False\ndef test_it():\n    args = (1, 2)\n    assert f(*args, 3, key='v')\n",
+    "call_double_star": "def f(**k):\n    return False\ndef test_it():\n    kw = {'a': 1}\n    assert f(**kw)\n",
+    "broken_repr": (
+        "class B:\n    def __repr__(self):\n        raise ValueError('nope')\n"
+        "    def __eq__(self, o):\n        return False\n"
+        "def test_it():\n    b = B()\n    assert b == 1\n"
+    ),
+    "message_not_a_string": "def test_it():\n    assert 1 == 2, {'why': 'x'}\n",
+    "message_two_lines": "def test_it():\n    assert 1 == 2, 'line one\\nline two'\n",
+    "method_call": "class O:\n    def m(self):\n        return 0\ndef test_it():\n    o = O()\n    assert o.m()\n",
+    "docstring_and_future": '"""Doc."""\nfrom __future__ import annotations\ndef test_it():\n    x = 1\n    assert x == 2\n',
+}
+
+_COLLECT_MESSAGES = """
+import json, os
+
+MESSAGES = {}
+
+def pytest_runtest_logreport(report):
+    if report.when == "call" and report.failed:
+        MESSAGES[report.nodeid.split(".py")[0]] = report.longrepr.reprcrash.message
+
+def pytest_sessionfinish(session):
+    with open(os.path.join(os.path.dirname(__file__), "messages.json"), "w") as f:
+        json.dump(MESSAGES, f)
+"""
+
+
+def test_messages_match_pytest(tmp_path):
+    import importlib.util
+    import json
+    import os
+    import re
+    import subprocess
+    import sys
+
+    if importlib.util.find_spec("pytest") is None:
+        ok.skip("pytest is not installed")
+    write(tmp_path, {"conftest.py": _COLLECT_MESSAGES})
+    for name, source in SAME_AS_PYTEST.items():
+        (tmp_path / f"test_{name}.py").write_text(source)
+    # On CI, pytest shows fuller diffs than it does by default; ok matches the default.
+    env = {k: v for k, v in os.environ.items() if k not in ("CI", "BUILD_NUMBER")}
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:randomly", str(tmp_path)],
+        cwd=tmp_path, capture_output=True, text=True, timeout=120, env=env,
+    )
+    theirs = json.loads((tmp_path / "messages.json").read_text())
+
+    def same_shape(text):  # addresses and module names differ between the two runs
+        text = re.sub(r" at 0x[0-9a-fA-F]+>", ">", text)
+        return re.sub(r"<(?:\w+\.)+(\w+) object>", r"<\1 object>", text)
+
+    for name, source in SAME_AS_PYTEST.items():
+        ours = _message(source)
+        pytest_msg = theirs[f"test_{name}"].removeprefix("AssertionError: ")
+        check.equal(same_shape(ours), same_shape(pytest_msg), name)

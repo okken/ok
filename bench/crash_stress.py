@@ -94,7 +94,7 @@ def problems(took: float, code: int, out: str, passed: int, budget: float) -> li
     m = re.search(r"(\d+) passed", out)
     if not m or int(m.group(1)) != passed:
         found.append(f"{m.group(1) if m else 'no'} passed, expected {passed}")
-    if "2 error" not in out:
+    if "2 errors" not in out:
         found.append("expected 2 errors in the summary")
     return found
 

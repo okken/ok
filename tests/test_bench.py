@@ -126,7 +126,7 @@ def test_crash_stress_names_what_went_wrong():
         sys.path.remove(os.path.dirname(CRASH))
     good = ("_____ ERROR test_mod.py::test_exit\n[crash] worker 1 died (exit code 3) while running this test\n"
             "_____ ERROR test_fast.py::test_segfault\n[crash] worker 2 died (exit code -11) while running this test\n"
-            "2 error, 680 passed in 0.39s\n")
+            "2 errors, 680 passed in 0.39s\n")
     assert cs.problems(0.4, 1, good, 680, 0.9) == []
     assert cs.problems(31.0, -1, "", 680, 0.9) == ["stalled"]
     late = cs.problems(1.2, 1, good, 680, 0.9)
