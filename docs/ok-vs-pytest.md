@@ -29,8 +29,7 @@ never has to import anything.
 **Less of everything else.** ok has no hook system, no plugins, no config
 file, no marks (beyond `@ok.resource`), no test classes, and no unittest or
 doctest support. Each pytest feature is a conscious "do we want this?"
-decision. The core runner is under
-2,000 lines of Python with no dependencies.
+decision. ok is small, with no dependencies.
 
 **Some things pytest needs plugins for are built in:**
 

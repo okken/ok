@@ -13,8 +13,7 @@ What's different:
   rest of the tree is still being walked.
 * **Parallel by default.** Worker processes are built in (`-n auto` is the
   default; `-n 0` runs in one process).
-* **Small.** The core runner is about 1,900 lines of Python with no
-  dependencies. `--pytest-compat` and assert rewriting add about 2,400 more.
+* **Small.** ok is a small, with no dependencies.
 
 See [ok compared to pytest](docs/ok-vs-pytest.md) for a feature-by-feature
 table and timings.
