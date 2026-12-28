@@ -1,0 +1,411 @@
+import textwrap
+
+import ok
+
+from helpers import run_ok, write
+
+MODES = ["-n0", "-n2"]
+
+
+@ok.parametrize("mode", MODES)
+def test_pass_fail_skip_and_exit_codes(tmp_path, mode):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        def test_pass():
+            pass
+
+        def test_fail():
+            x = 3
+            assert x == 4
+
+        def test_skip():
+            ok.skip("later")
+    """})
+    code, out = run_ok(tmp_path, mode)
+    assert code == 1
+    assert "1 failed, 1 passed, 1 skipped" in out
+    assert "x = 3" in out  # locals of the failing test are shown
+
+
+@ok.parametrize("mode", MODES)
+def test_all_passing_exits_zero(tmp_path, mode):
+    write(tmp_path, {"test_a.py": "def test_a(): pass\n"})
+    code, out = run_ok(tmp_path, mode)
+    assert code == 0, out
+
+
+def test_no_tests_exits_five(tmp_path):
+    code, out = run_ok(tmp_path)
+    assert code == 5
+    assert "no tests ran" in out
+
+
+@ok.parametrize("mode", MODES)
+def test_fixture_scopes_and_teardown(tmp_path, mode):
+    write(tmp_path, {
+        "conftest.py": """
+            import ok
+
+            @ok.fixture(scope="session")
+            def log(tmp_path_factory=None):
+                events = []
+                yield events
+
+            @ok.fixture
+            def item(log):
+                log.append("setup")
+                yield "thing"
+                log.append("teardown")
+        """,
+        "test_a.py": """
+            def test_one(item, log):
+                assert item == "thing"
+                assert log[-1] == "setup"
+
+            def test_two(item, log):
+                assert log.count("teardown") == log.count("setup") - 1
+        """,
+    })
+    code, out = run_ok(tmp_path, mode, "-v")
+    assert code == 0, out
+
+
+def test_nested_conftest_overrides(tmp_path):
+    write(tmp_path, {
+        "conftest.py": "import ok\n\n@ok.fixture\ndef color():\n    return 'red'\n",
+        "test_top.py": "def test_top(color):\n    assert color == 'red'\n",
+        "inner/conftest.py": "import ok\n\n@ok.fixture\ndef color():\n    return 'blue'\n",
+        "inner/test_inner.py": "def test_inner(color):\n    assert color == 'blue'\n",
+    })
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 0, out
+
+
+def test_missing_fixture_is_an_error(tmp_path):
+    write(tmp_path, {"test_a.py": "def test_a(nope):\n    pass\n"})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 1
+    assert "fixture 'nope' not found" in out
+
+
+def test_scope_mismatch_is_an_error(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.fixture
+        def small():
+            return 1
+
+        @ok.fixture(scope="session")
+        def big(small):
+            return small
+
+        def test_a(big):
+            pass
+    """})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 1
+    assert "session-scoped fixture 'big' cannot use function-scoped fixture 'small'" in out
+
+
+def test_import_error_reported_per_test(tmp_path):
+    write(tmp_path, {"test_a.py": "import not_a_module\n\ndef test_a(): pass\n\ndef test_b(): pass\n"})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 1
+    assert "2 error" in out
+    assert "ModuleNotFoundError" in out
+
+
+def test_syntax_error_reported(tmp_path):
+    write(tmp_path, {"test_a.py": "def test_a(:\n"})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 1
+    assert "SyntaxError" in out
+
+
+@ok.parametrize("mode", MODES)
+def test_parametrize_cross_product(tmp_path, mode):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.parametrize("x", [1, 2])
+        @ok.parametrize("y", ["a", "b"])
+        def test_xy(x, y):
+            pass
+    """})
+    code, out = run_ok(tmp_path, mode, "-v")
+    assert code == 0, out
+    for case in ["1-a", "1-b", "2-a", "2-b"]:
+        assert f"test_xy[{case}] PASSED" in out
+
+
+def test_exitfirst_stops_early(tmp_path):
+    body = "def test_fail():\n    assert False\n" + "".join(f"def test_{i}(): pass\n" for i in range(50))
+    write(tmp_path, {"test_a.py": body})
+    code, out = run_ok(tmp_path, "-n0", "-x")
+    assert code == 1
+    assert "1 failed in" in out
+
+
+def test_worker_crash_is_reported_and_run_continues(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import os
+
+        def test_crash():
+            os._exit(3)
+
+        def test_after_1(): pass
+        def test_after_2(): pass
+        def test_after_3(): pass
+    """})
+    code, out = run_ok(tmp_path, "-n1")
+    assert code == 1
+    assert "died (exit code 3)" in out
+    assert "3 passed" in out
+
+
+def test_teardown_error_is_reported(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.fixture
+        def broken():
+            yield 1
+            raise RuntimeError("teardown boom")
+
+        def test_a(broken):
+            pass
+    """})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 1
+    assert "teardown boom" in out
+
+
+def test_module_fixture_runs_once_per_module_with_workers(tmp_path):
+    fixture = (
+        "import ok, os\n\n"
+        "@ok.fixture(scope='module')\n"
+        "def counted():\n"
+        "    with open(os.path.join(os.path.dirname(__file__), 'count.txt'), 'a') as f:\n"
+        "        f.write(os.path.basename(__file__) + '\\n')\n"
+        "    return 1\n"
+    )
+    body = fixture + "".join(f"\ndef test_{i}(counted): pass\n" for i in range(20))
+    write(tmp_path, {f"test_{m}.py": body for m in "abcd"})
+    code, out = run_ok(tmp_path, "-n4")
+    assert code == 0, out
+    assert sorted((tmp_path / "count.txt").read_text().split()) == ["test_a.py", "test_b.py", "test_c.py", "test_d.py"]
+
+
+def test_crash_inside_a_kept_together_file_runs_the_rest_of_it(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok, os
+
+        @ok.fixture(scope="module")
+        def thing():
+            return 1
+
+        def test_before(thing): pass
+
+        def test_crash(thing):
+            os._exit(3)
+
+        def test_after_1(thing): pass
+        def test_after_2(thing): pass
+    """})
+    code, out = run_ok(tmp_path, "-n1")
+    assert code == 1
+    assert "died (exit code 3)" in out
+    assert "3 passed" in out
+
+
+RESOURCE_SUITE = {
+    "conftest.py": """
+        import ok, os, time
+
+        def log(line):
+            with open(os.path.join(os.path.dirname(__file__), "log.txt"), "a") as f:
+                f.write(line + "\\n")
+
+        @ok.fixture(scope="session", resource="instrument")
+        def instrument():
+            log(f"open {os.getpid()}")
+            yield "scope"
+            log(f"close {os.getpid()}")
+
+        @ok.fixture
+        def reading(instrument):  # uses the resource through another fixture
+            return instrument
+    """,
+    "test_hw.py": textwrap.dedent("""
+        import os, time
+        from conftest import log
+
+        def _use(name):
+            log(f"start {name} {os.getpid()} {time.time()}")
+            time.sleep(0.02)
+            log(f"end {name} {os.getpid()} {time.time()}")
+    """) + "".join(f"\ndef test_hw_{i}(reading):\n    _use('hw_{i}')\n" for i in range(12)),
+    "test_files.py": textwrap.dedent("""
+        import ok, os, time
+        from conftest import log
+
+        @ok.resource("instrument")
+        def test_marked():
+            log(f"start marked {os.getpid()} {time.time()}")
+            time.sleep(0.02)
+            log(f"end marked {os.getpid()} {time.time()}")
+    """) + "".join(f"\ndef test_plain_{i}():\n    time.sleep(0.02)\n" for i in range(24)),
+}
+
+
+def _intervals(log):
+    starts, spans = {}, []
+    for line in log:
+        kind, *rest = line.split()
+        if kind == "start":
+            starts[rest[0]] = (int(rest[1]), float(rest[2]))
+        elif kind == "end":
+            pid, t0 = starts.pop(rest[0])
+            spans.append((t0, float(rest[2]), pid))
+    return sorted(spans)
+
+
+def test_resource_tests_run_one_at_a_time_on_one_worker(tmp_path):
+    write(tmp_path, RESOURCE_SUITE)
+    code, out = run_ok(tmp_path, "-n4")
+    assert code == 0, out
+    assert "37 passed" in out
+    log = (tmp_path / "log.txt").read_text().splitlines()
+    spans = _intervals(log)
+    assert len(spans) == 13
+    assert len({pid for _, _, pid in spans}) == 1  # all on one worker
+    for (_, end, _), (start, _, _) in zip(spans, spans[1:]):
+        assert end <= start  # never overlapping
+    # The session fixture with the resource was set up and torn down once.
+    assert sum(line.startswith("open") for line in log) == 1
+    assert sum(line.startswith("close") for line in log) == 1
+
+
+def test_crash_in_a_resource_test_hands_the_rest_to_a_new_resource_worker(tmp_path):
+    write(tmp_path, {
+        "conftest.py": "import ok\n\n@ok.fixture(resource='db')\ndef db():\n    return 1\n",
+        "test_a.py": "import os\n\ndef test_crash(db):\n    os._exit(3)\n" + "".join(f"\ndef test_after_{i}(db): pass\n" for i in range(5)) + "".join(
+            f"\ndef test_plain_{i}(): pass\n" for i in range(5)
+        ),
+    })
+    code, out = run_ok(tmp_path, "-n2", "-v")
+    assert code == 1
+    assert "died (exit code 3)" in out
+    assert "10 passed" in out
+
+
+def test_a_resource_ok_could_not_see_is_reported_not_run_in_parallel(tmp_path):
+    write(tmp_path, {
+        "helpers_db.py": "import ok\n\n@ok.fixture(resource='db')\ndef db():\n    return 1\n",
+        "conftest.py": "from helpers_db import db  # imported: discovery can't see it\n",
+        "test_a.py": "def test_db(db): pass\ndef test_plain(): pass\n",
+    })
+    code, out = run_ok(tmp_path, "-n2")
+    assert code == 1
+    assert "resource 'db': fixture 'db'" in out
+    assert "1 error, 1 passed" in out or "1 passed, 1 error" in out
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 0, out
+
+
+def test_exitfirst_with_queued_resource_tests_stops(tmp_path):
+    write(tmp_path, {
+        "conftest.py": "import ok\n\n@ok.fixture(resource='db')\ndef db():\n    return 1\n",
+        "test_a.py": "def test_fail(db):\n    assert False\n" + "".join(f"\ndef test_{i}(db): pass\n" for i in range(3000)),
+    })
+    code, out = run_ok(tmp_path, "-n2", "-x")
+    assert code == 1
+    assert "1 failed" in out
+
+
+def test_resource_names_are_checked():
+    import ok
+
+    for bad in ("", 3):
+        try:
+            ok.fixture(resource=bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"resource={bad!r} was accepted")
+
+
+def test_crash_inside_a_group_of_fast_tests_runs_the_rest(tmp_path):
+    # Fast tests are queued in groups once the first results are in. A crash
+    # partway through a group must still run the tests after it, and report
+    # every test before it.
+    body = "import os\n"
+    body += "".join(f"def test_a{i}(): pass\n" for i in range(200))
+    body += "def test_crash():\n    os._exit(3)\n"
+    body += "".join(f"def test_b{i}(): pass\n" for i in range(40))
+    write(tmp_path, {"test_a.py": body})
+    code, out = run_ok(tmp_path, "-n1")
+    assert code == 1
+    assert "died (exit code 3)" in out
+    assert "240 passed" in out
+
+
+def test_many_fast_tests_on_workers_all_report(tmp_path):
+    write(tmp_path, {f"d{d}/test_{f}.py": "".join(f"def test_{t}(): pass\n" for t in range(20))
+                     for d in range(5) for f in "abcd"})
+    code, out = run_ok(tmp_path, "-n3")
+    assert code == 0, out
+    assert "400 passed" in out
+
+
+def test_messages_bigger_than_a_pipe_full_still_reach_workers():
+    # The main process never blocks on the task pipe; what it can't take waits
+    # until the pipe has room. Read everything back in one process, flushing
+    # as a worker's reads make room.
+    import os
+
+    from ok.runner import _PipeQueue
+
+    if os.name == "nt":
+        ok.skip("forked workers are Linux and macOS only")
+    q = _PipeQueue(shared=True)
+    sent = [("x" * 5000, i) for i in range(100)]  # ~500KB, many pipe-fulls
+    for obj in sent:
+        q.put(obj)
+    assert q.out  # some had to wait
+    got = []
+    while len(got) < len(sent):
+        q.flush()
+        got.append(q.get(timeout=1))
+    assert got == sent
+    assert not q.flush()
+    q.put(None)
+    assert q.get(timeout=1) is None
+    try:
+        q.get(timeout=0.01)
+    except q.Empty:
+        pass
+    else:
+        raise AssertionError("expected an empty queue")
+
+
+def test_multiprocessing_workers_still_work_when_asked_for(tmp_path):
+    # Windows always uses them; OK_WORKERS=multiprocessing picks them elsewhere.
+    write(tmp_path, {
+        "conftest.py": """
+            import ok
+
+            @ok.fixture(resource="db")
+            def db():
+                return 1
+        """,
+        "test_a.py": "import os\n\ndef test_crash():\n    os._exit(3)\n"
+                     + "".join(f"\ndef test_db_{i}(db): pass\n" for i in range(5))
+                     + "".join(f"\ndef test_{i}(): pass\n" for i in range(50)),
+    })
+    code, out = run_ok(tmp_path, "-n2", env={"OK_WORKERS": "multiprocessing"})
+    assert code == 1, out
+    assert "died (exit code 3)" in out
+    assert "55 passed" in out
