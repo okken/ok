@@ -7,7 +7,7 @@ import sys
 
 import ok
 
-from helpers import run_ok, write
+from helpers import clean_env, run_ok, write
 
 MODES = ["-n0", "-n2"]
 
@@ -53,7 +53,7 @@ def ok_json(directory, *args):
     proc = subprocess.run(
         [sys.executable, "-m", "ok", "--json", *args],
         cwd=directory, capture_output=True, text=True, timeout=60,
-        env={"NO_COLOR": "1", "PATH": ""},
+        env=clean_env(),
     )
     events = [json.loads(line) for line in proc.stdout.splitlines()]
     return proc.returncode, events, proc.stderr
@@ -87,7 +87,7 @@ def test_collect_json(tmp_path):
     code, events, err = ok_json(tmp_path, "--co")
     assert code == 0, err
     assert events[0]["event"] == "start" and events[0]["mode"] == "collect"
-    assert events[0]["format"] == 1 and events[0]["root"] == os.path.realpath(tmp_path)
+    assert events[0]["format"] == 1 and os.path.realpath(events[0]["root"]) == os.path.realpath(tmp_path)
     tests = {e["id"]: e for e in by_event(events, "collected")}
     assert len(tests) == 11
     n = tests["test_a.py::test_n[sqlite-three]"]
@@ -511,7 +511,7 @@ def test_no_cache_files_with_dont_write_bytecode(tmp_path):
     write(tmp_path, CACHED_SUITE)
     proc = subprocess.run(
         [sys.executable, "-m", "ok", "--co", "--no-startup"], cwd=tmp_path, capture_output=True, text=True,
-        timeout=60, env={"NO_COLOR": "1", "PATH": "", "PYTHONDONTWRITEBYTECODE": "1"},
+        timeout=60, env=clean_env(PYTHONDONTWRITEBYTECODE="1"),
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert not list(tmp_path.rglob("*.ok-list*.json"))

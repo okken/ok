@@ -4,8 +4,7 @@ name: tests
 # supported Python on Linux, the oldest and newest on macOS and Windows.
 # macOS shares the fork-based workers with Linux but differs underneath
 # (kqueue, /var being a symlink to /private/var). Windows has its own workers
-# (multiprocessing with spawn); its jobs may fail without failing the run
-# until the suite passes there. Changes to docs alone (Markdown, docs/,
+# (multiprocessing with spawn). Changes to docs alone (Markdown, docs/,
 # LICENSE) skip it.
 
 on:
@@ -30,10 +29,9 @@ concurrency:
 
 jobs:
   tox:
-    name: ${{ matrix.os }} / py${{ matrix.python }}${{ matrix.os == 'windows-latest' && ' (allowed to fail)' || '' }}
+    name: ${{ matrix.os }} / py${{ matrix.python }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     defaults:
       run:
         shell: bash
