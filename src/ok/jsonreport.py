@@ -84,7 +84,7 @@ class JsonReporter:
     def collect_finish(self, c) -> None:
         for err in c.session_errors:
             self.emit("error", id=None, message=_message(err), details=err)
-        self.emit("finish", mode="collect", collected=c.count, errors=c.errors + len(c.session_errors),
+        self.emit("finish", mode="collect", collected=c.count, skipped=c.skipped, errors=c.errors + len(c.session_errors),
                   duration=round(c.duration, 6), exit_code=c.exit_code)
         self.out.flush()
 

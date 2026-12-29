@@ -105,9 +105,6 @@ def main(argv: list[str] | None = None) -> int:
         print("ok: --no-startup only works with --collect-only; a run needs its startup values", file=sys.stderr)
         return 4
     if args.compat:
-        if args.collect_only:
-            print("ok: --collect-only doesn't work with --pytest-compat yet", file=sys.stderr)
-            return 4
         from ok.compat import compat_paths
 
         paths = compat_paths(paths, os.getcwd())

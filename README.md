@@ -521,6 +521,7 @@ listed with the reason, and don't make the run fail.
 ```
 $ ok --pytest-compat              # runs the ini file's testpaths
 $ ok --pytest-compat tests -n 4
+$ ok --pytest-compat --collect-only   # list the tests and cases, with pytest's ids
 ```
 
 `--pytest-compat` is a "good enough" pytest mode, meant for running real
