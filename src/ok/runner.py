@@ -13,7 +13,7 @@ to their pipe as soon as it exists (see ``_Sender`` and ``_Inbox``).
 ``-n 0`` runs everything in this process, in discovery order.
 
 Tests that use a shared resource (a fixture declared with ``resource=``, or
-``@ok.resource``) go on a second queue, the resource lane, instead. Only the
+``@ok.resource``, or in compat mode ``pytest.mark.xdist_group``) go on a second queue, the resource lane, instead. Only the
 worker in slot 0 reads it, and it takes lane work before anything else, so
 those tests run one at a time while the other workers keep going.
 
@@ -89,8 +89,7 @@ def _batches(opts: Options):
     if opts.compat:
         from ok.compat import iter_compat_batches
 
-        # compat mode has no ok.resource lane
-        return ((work, False) for work in iter_compat_batches(opts.paths, opts.keyword, opts.root))
+        return iter_compat_batches(opts.paths, opts.keyword, opts.root)
     return iter_batches(opts.paths, opts.keyword, opts.root, opts.select)
 
 
