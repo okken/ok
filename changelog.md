@@ -64,6 +64,21 @@ TEMPLATE_END
   `with check, ok.raises(X):`, and `check.fail(msg)` with
   `with check: assert False, msg`
 
+### Added
+
+- `ok.raises(exc, match=...)`: fails the test unless the block raises `exc`
+
+### Changed
+
+- Rewritten asserts (`--assert=rewrite` and `--pytest-compat`) explain
+  failures more like pytest does: string, list and dict diffs, `not in`, and
+  shortened values
+
+### Fixed
+
+- `--pytest-compat`: an `xfail` mark added while a test runs, by the test or a
+  fixture, now counts
+
 ## [0.3.0] - 28-Dec-2026
 
 ### Highlights
