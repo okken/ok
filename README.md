@@ -536,8 +536,15 @@ import mode. pytest must be installed; ok uses it as a library for
 (see [Failing asserts](#failing-asserts); `--assert=plain` turns that off). There is no hook system beyond
 `pytest_addoption` and `pytest_make_parametrize_id`.
 
-Checked on four projects' suites; each test gets the same outcome as under
-pytest unless the table says otherwise. `python bench/real_suites.py run --write`
+> **Compatibility is best effort.** Many suites run unchanged, but one that
+> leans on conftest hooks, plugins or elaborate fixtures may hit errors or
+> get different results than under pytest. The same goes for adding
+> `--collect-only`: the list may not match pytest's exactly. Compare against
+> a pytest run before relying on either.
+
+Checked on four projects' suites, at specific commits with their full test
+dependencies installed; each test gets the same outcome as under pytest
+unless the table says otherwise. Other versions or setups may differ. `python bench/real_suites.py run --write`
 reruns them and rewrites this table:
 
 <!-- real-suites:table:start -->
