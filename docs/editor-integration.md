@@ -73,7 +73,7 @@ platform, unless they are outside `root` (then they are absolute). Lines
 are 1-based; `null` means unknown. The `line` of a test is the line of its
 `def`, below any decorators.
 
-### Listing tests: `ok --collect-only --json` (or `--co --json`)
+## Listing tests: `ok --collect-only --json` (or `--co --json`)
 
 ```
 {"event":"start","format":1,"mode":"collect","root":"/home/me/proj","workers":0,"pid":4242}
@@ -118,7 +118,7 @@ deselected](#running-tests-that-turn-out-to-be-deselected). `--no-startup`
 is only for listing: a run always runs startup, and `ok --no-startup`
 without `--collect-only` stops with exit code 4.
 
-#### How fast listing is, and the cache
+### How fast listing is, and the cache
 
 Listing is mostly Python importing test files and what they import, so ok
 keeps what it found for each test file in `__pycache__`, next to the file's
@@ -147,23 +147,12 @@ After listing, ok exits without Python's usual cleanup of every imported
 module, once all output is written; for a big suite that cleanup took about
 a third of a second. Runs exit normally.
 
-Rough numbers, from a 4-core Linux machine with Python 3.13:
+Changing a `conftest.py` or a module of the package under test relists
+everything below it. For listing times on real projects' suites, with and
+without the cache, see [ok vs pytest on real projects'
+suites](real-suites.md).
 
-| suite | first listing | nothing changed | one test file changed |
-|---|---|---|---|
-| made-up ok suite, 300 files, 9,000 cases | 0.68 s | 0.09 s | 0.09 s |
-| Pydantic's tests, 261 files, 17,844 cases | 1.5 s (4.4 s with no `.pyc` files) | 0.23 s | 0.28 s |
-
-Pydantic's suite is pytest style. Its row was measured on December 25,
-before `--collect-only` took `--pytest-compat`, with a script that lists it
-the same way through this cache; pytest took 7.0 s to list it on the same
-machine. `bench/real_suites.py` now times `ok --pytest-compat
---collect-only` itself, with and without the cache, on five projects' suites
-(see [ok vs pytest on real projects' suites](real-suites.md)). Changing a
-`conftest.py` or a module of the package under test relists everything
-below it.
-
-#### Listing a pytest suite: `ok --pytest-compat --collect-only --json`
+### Listing a pytest suite: `ok --pytest-compat --collect-only --json`
 
 With `--pytest-compat`, ok lists what `ok --pytest-compat` would run, found
 the way that mode finds it: the ini file's `testpaths` (when no path is
@@ -196,7 +185,7 @@ These listings are cached as ok's own are, in
 itself is cached too, so installing the package an `importorskip` was
 waiting for needs the cache cleared, as any upgraded dependency does.
 
-#### Errors
+### Errors
 
 `error` is something that kept a test from being listed: a file that fails
 to import (one event per test in the file, so each can be marked), a fixture
@@ -207,7 +196,7 @@ function; nothing is listed after it.
 
 The exit code is 0, 1 when there were errors, or 5 when nothing was found.
 
-### Running tests: `ok --json [IDS or PATHS]`
+## Running tests: `ok --json [IDS or PATHS]`
 
 ```
 {"event":"start","format":1,"mode":"run","root":"/home/me/proj","workers":8,"pid":4243}
@@ -277,10 +266,16 @@ run's is the one to show: it was checked with the startup values.
 0 all passed, 1 failures or errors, 2 interrupted, 4 usage error, 5 no tests
 (see above for runs by id where everything was deselected).
 
-### What isn't there yet
+## Debugging
+
+Run ok under debugpy with `-n 0`, so breakpoints are hit in the process the
+debugger is attached to:
+
+```
+$ python -m debugpy --listen 5678 --wait-for-client -m ok -n 0 --json ID
+```
+
+## What isn't there yet
 
 * `started` events don't come in `--pytest-compat` mode.
 * There's no way to ask ok to watch for changes; run it again on save.
-* Debugging: run ok under debugpy with `-n 0`, so breakpoints are hit in
-  the process the debugger is attached to:
-  `python -m debugpy --listen 5678 --wait-for-client -m ok -n 0 --json ID`.
