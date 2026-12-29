@@ -500,13 +500,18 @@ options it doesn't have.
 ## Running
 
 ```
-$ ok                    # everything under ., CPU-count workers
+$ ok                    # everything under tests/, CPU-count workers
+$ ok .                  # everything under the current directory
 $ ok tests -n 0         # in this process, in file order
 $ ok -k login -x -v     # filter by id, stop at first failure, one line per test
 $ ok "tests/test_db.py::test_save[sqlite-1]"   # run one test case by its id
 $ ok --collect-only     # list every test and case, without running them
 $ ok --co --no-startup  # list them without running @ok.startup functions
 ```
+
+With no path, ok runs the `tests` directory if the current directory has one,
+and everything under the current directory if not. Tests kept elsewhere, say
+next to the code, need `ok .` when there is also a `tests` directory.
 
 `ok --json` (with or without `--collect-only`) writes a stream of JSON lines
 for editors and other tools instead; see
@@ -519,8 +524,9 @@ listed with the reason, and don't make the run fail.
 ## Running an existing pytest suite
 
 ```
-$ ok --pytest-compat              # runs the ini file's testpaths
+$ ok --pytest-compat              # the ini file's testpaths, else tests/, else .
 $ ok --pytest-compat tests -n 4
+$ ok --pytest-compat --collect-only   # list the tests and cases, with pytest's ids
 ```
 
 `--pytest-compat` is a "good enough" pytest mode, meant for running real
@@ -535,8 +541,15 @@ import mode. pytest must be installed; ok uses it as a library for
 (see [Failing asserts](#failing-asserts); `--assert=plain` turns that off). There is no hook system beyond
 `pytest_addoption` and `pytest_make_parametrize_id`.
 
-Checked on four projects' suites; each test gets the same outcome as under
-pytest unless the table says otherwise. `python bench/real_suites.py run --write`
+> **Compatibility is best effort.** Many suites run unchanged, but one that
+> leans on conftest hooks, plugins or elaborate fixtures may hit errors or
+> get different results than under pytest. The same goes for adding
+> `--collect-only`: the list may not match pytest's exactly. Compare against
+> a pytest run before relying on either.
+
+Checked on four projects' suites, at specific commits with their full test
+dependencies installed; each test gets the same outcome as under pytest
+unless the table says otherwise. Other versions or setups may differ. `python bench/real_suites.py run --write`
 reruns them and rewrites this table:
 
 <!-- real-suites:table:start -->

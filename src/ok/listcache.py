@@ -14,7 +14,11 @@ An entry is used only while all of these are unchanged (size and mtime):
   checkout), except test files and conftest.py files, which have entries
   or stamps of their own; a parametrize list built in a helper module is
   covered this way;
-* ok's own source, the root and Python's version.
+* ok's own source, the root and Python's version;
+* with ``--pytest-compat``, the ini file (pytest.ini, pyproject.toml, ...)
+  that sets python_files, filterwarnings and the like. Those listings are
+  kept in ``<name>.ok-list<N>-compat.json``, beside ok's own, since the same
+  file lists differently in the two modes.
 
 An entry with conditions left unchecked (written with ``--no-startup``) is
 used only with ``--no-startup``; any other entry serves both ways, since a
@@ -33,7 +37,7 @@ import os
 import sys
 
 VERSION = 1
-_SUFFIX = f".ok-list{VERSION}.json"
+_SUFFIX = f".ok-list{VERSION}"
 _OK_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -45,9 +49,9 @@ def _stamp(path: str) -> list | None:
     return [st.st_size, st.st_mtime_ns]
 
 
-def _cache_path(path: str) -> str:
+def _cache_path(path: str, tag: str = "") -> str:
     directory, name = os.path.split(path)
-    return os.path.join(directory, "__pycache__", name[:-3] + _SUFFIX)
+    return os.path.join(directory, "__pycache__", f"{name[:-3]}{_SUFFIX}{tag}.json")
 
 
 def _ok_stamp() -> list:
@@ -64,13 +68,15 @@ def _ok_stamp() -> list:
 
 
 class ListCache:
-    def __init__(self, root: str, mode: str, is_test_file=None):
+    def __init__(self, root: str, mode: str, is_test_file=None, extra: list | None = None, tag: str = ""):
         from ok.discover import is_test_file as default
 
         self.is_test_file = is_test_file or default
         self.root = os.path.abspath(root)
         self.prefix = self.root + os.sep
-        self.key = [VERSION, self.root, list(sys.version_info[:2]), _ok_stamp()]
+        # extra: more that has to match, e.g. ["pytest-compat", the ini file and its stamp]
+        self.key = [VERSION, self.root, list(sys.version_info[:2]), _ok_stamp(), *(extra or [])]
+        self.tag = tag  # in the file name, so --pytest-compat listings sit beside ok's own
         self.allow_unchecked = mode == "skipped"
         self.write = not sys.dont_write_bytecode
         self._stamps: dict[str, list | None] = {}  # each path is looked at once per run
@@ -89,7 +95,7 @@ class ListCache:
     def load(self, path: str, conftests: list[str]) -> dict | None:
         """The cached listing of ``path`` ({"tests", "records"}), or None if it may be stale."""
         try:
-            with open(_cache_path(path), encoding="utf-8") as f:
+            with open(_cache_path(path, self.tag), encoding="utf-8") as f:
                 entry = json.load(f)
         except (OSError, ValueError):
             self.misses += 1
@@ -157,7 +163,7 @@ class ListCache:
             "unchecked": any(r.get("unchecked") for r in records),
             "records": records,
         }
-        target = _cache_path(path)
+        target = _cache_path(path, self.tag)
         tmp = f"{target}.{os.getpid()}.tmp"
         try:
             os.makedirs(os.path.dirname(target), exist_ok=True)

@@ -47,6 +47,26 @@ TEMPLATE_END
 
 -->
 
+## [Unreleased]
+
+### Added
+
+- `ok --pytest-compat --collect-only` (with or without `--json`) lists a
+  pytest suite's tests and cases with pytest's ids, without running them,
+  and caches each file's listing like ok's own `--collect-only`
+- `bench/real_suites.py` checks that pytest and ok list the same tests, and
+  times `ok --pytest-compat --collect-only` with and without its cache
+- The `finish` event of `--collect-only --json` has `skipped`: files skipped
+  at module level (`--pytest-compat` only)
+
+### Changed
+
+- With no path, `ok` runs the `tests` directory if there is one, instead of
+  everything under the current directory. `ok .` still runs everything
+- `ok --pytest-compat` with no path still uses the ini file's `testpaths`
+  first. An explicit `ok --pytest-compat .` now runs everything; it used to
+  run `testpaths`
+
 ## [0.3.1] - 29-Dec-2026
 
 

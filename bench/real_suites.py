@@ -1,9 +1,10 @@
 """Run real projects' test suites under pytest and ``ok --pytest-compat``.
 
 For each project this checks that every test gets the same outcome under
-both runners, then times both, and records what was run: the project's
-commit and version, ok's version and commit, pytest's version, the machine
-and the date.
+both runners and that both list the same tests with ``--collect-only``,
+then times both, and records what was run: the project's commit and
+version, ok's version and commit, pytest's version, the machine and the
+date.
 
     python bench/real_suites.py run                    # all four suites
     python bench/real_suites.py run --suite flask      # just one (repeatable)
@@ -332,6 +333,85 @@ def outcomes(name: str, spec: dict, path: str, venv: str, workdir: str, timeout:
     return compare_outcomes(json.load(open(out)), read_ok_outcomes(proc.stdout))
 
 
+# --- listing ------------------------------------------------------------------
+
+
+def read_pytest_ids(text: str) -> list[str]:
+    """Node ids from ``pytest --collect-only -q``: one per line, before the summary."""
+    return [ln for ln in text.splitlines() if "::" in ln and not ln.startswith((" ", "ERROR", "_", "=", "!"))]
+
+
+def read_ok_listing(text: str) -> tuple[list[str], int]:
+    """(ids, errors) from ``ok --collect-only --json``."""
+    ids, errors = [], 0
+    for line in text.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("event") == "collected":
+            ids.append(event["id"])
+        elif event.get("event") == "error":
+            errors += 1
+    return ids, errors
+
+
+def compare_listings(pt: list[str], ok: list[str]) -> dict:
+    """Match the ids both runners list, by id and then (for ids that change per run) by count per test."""
+    pt_set = collections.Counter(ADDRESS.sub("0x?", k) for k in pt)
+    ok_set = collections.Counter(ADDRESS.sub("0x?", k) for k in ok)
+    both = sum((pt_set & ok_set).values())
+    only_pt, only_ok = pt_set - ok_set, ok_set - pt_set
+
+    def per_function(c):
+        out = collections.Counter()
+        for k, n in c.items():
+            out[k.split("[")[0]] += n
+        return out
+
+    fp, fo = per_function(only_pt), per_function(only_ok)
+    by_function = sum(min(n, fo.get(fn, 0)) for fn, n in fp.items())
+    unmatched = sorted(f"{fn}: pytest {fp.get(fn, 0)}, ok {fo.get(fn, 0)}"
+                       for fn in set(fp) | set(fo) if fp.get(fn, 0) != fo.get(fn, 0))
+    return {
+        "pytest": len(pt),
+        "ok": len(ok),
+        "same": both + by_function,
+        "ids_matched_by_function": by_function,
+        "unmatched": unmatched[:50],
+    }
+
+
+def listing(name: str, spec: dict, path: str, venv: str, workdir: str, timeout: float) -> dict:
+    """Check that ``ok --pytest-compat --collect-only`` lists the tests ``pytest --collect-only`` does."""
+    results = os.path.join(workdir, "results")
+    os.makedirs(results, exist_ok=True)
+    log(f"{name}: listing under pytest and ok")
+    # pytest stops listing at a collection error unless told to go on; ok always goes on.
+    pt = sh([venv_python(venv), "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
+             "--continue-on-collection-errors", spec["tests"]],
+            cwd=path, env=run_env(), timeout=timeout, check=False)
+    clear_listing_cache(path, spec)
+    ok = sh([venv_python(venv), "-m", "ok", "--pytest-compat", "--collect-only", "--json", spec["tests"]],
+            cwd=path, env=run_env(), timeout=timeout, check=False)
+    for tool, proc in (("pytest", pt), ("ok", ok)):
+        with open(os.path.join(results, f"{name}-{tool}-collect.txt"), "w") as f:
+            f.write(proc.stdout + proc.stderr)
+    ok_ids, errors = read_ok_listing(ok.stdout)
+    out = compare_listings(read_pytest_ids(pt.stdout), ok_ids)
+    out["ok_errors"] = errors
+    return out
+
+
+def clear_listing_cache(path: str, spec: dict) -> None:
+    """Remove ok's cached --pytest-compat listings, so the next listing imports every file."""
+    for directory, _, files in os.walk(os.path.join(path, spec["tests"])):
+        if os.path.basename(directory) == "__pycache__":
+            for f in files:
+                if ".ok-list" in f and f.endswith("-compat.json"):
+                    os.remove(os.path.join(directory, f))
+
+
 # --- timings -----------------------------------------------------------------
 
 
@@ -344,6 +424,10 @@ def commands(spec: dict, venv: str) -> dict[str, list[str]]:
         "ok -n 0": [*ok, "--pytest-compat", "-n", "0", tests],
         "ok -n 4": [*ok, "--pytest-compat", "-n", "4", tests],
         "pytest --collect-only": [*pytest, "-q", "-p", "no:cacheprovider", "--collect-only", tests],
+        # Run in this order in each round: the first clears ok's listing cache
+        # (see NO_LISTING_CACHE) and fills it again, so the second reads it.
+        "ok --collect-only": [*ok, "--pytest-compat", "--collect-only", tests],
+        "ok --collect-only, cached": [*ok, "--pytest-compat", "--collect-only", tests],
     }
     if not spec["parallel"]:
         del cmds["pytest -n 4"], cmds["ok -n 4"]
@@ -351,6 +435,9 @@ def commands(spec: dict, venv: str) -> dict[str, list[str]]:
         del cmds["pytest -n 4"]
     return cmds
 
+
+NO_LISTING_CACHE = {"ok --collect-only"}  # timed with ok's listing cache cleared first
+LISTING_MODES = ["pytest --collect-only", "ok --collect-only", "ok --collect-only, cached"]
 
 FIRST = re.compile(r"first result after (\d+)ms")
 SUMMARY = re.compile(r"\d+ (passed|failed|skipped|xfailed|error|errors|tests? collected)")
@@ -363,6 +450,8 @@ def timings(name: str, spec: dict, path: str, venv: str, rounds: int, warmup: in
     summaries: dict[str, str] = {}
     for r in range(warmup + rounds):
         for label, cmd in cmds.items():
+            if label in NO_LISTING_CACHE:
+                clear_listing_cache(path, spec)
             start = time.perf_counter()
             try:
                 proc = subprocess.run(cmd, cwd=path, env=run_env(), capture_output=True, text=True, timeout=timeout)
@@ -588,6 +677,42 @@ def full_block(results: dict) -> str:
         collect, first = t.get("pytest --collect-only"), t.get("ok -n 0")
         out.append(f"| {s['title']} | {secs(collect['median'] if collect else None)} | "
                    f"{secs(first['first_result'] if first else None)} |")
+    block = listing_block(results)
+    if block:
+        out.append(block)
+    return "\n".join(out)
+
+
+def listing_block(results: dict) -> str:
+    """Listing tests: the same ids under both runners, and how long each takes."""
+    suites = [results["suites"][n] for n in SUITES if n in results["suites"]]
+    if not any("listing" in s for s in suites):
+        return ""  # results from before the script checked listing
+    out = ["\n### Listing tests\n",
+           "`pytest --collect-only -q` and `ok --pytest-compat --collect-only`. Same ids counts the "
+           "tests both list, matched by node id. `ok --collect-only` is timed with ok's listing cache "
+           "cleared first (`.pyc` files are kept, as they are for pytest); cached is the next listing, "
+           "with nothing changed.\n",
+           "| suite | pytest lists | ok lists | same ids | " + " | ".join(f"`{m}`" for m in LISTING_MODES) + " |",
+           "|---|---|---|---|" + "---|" * len(LISTING_MODES)]
+    notes = []
+    for s in suites:
+        li = s.get("listing")
+        if not li:
+            continue
+        t = s["timings"]
+        cells = [secs(t[m]["median"]) if m in t else "-" for m in LISTING_MODES]
+        out.append(f"| {s['title']} | {li['pytest']:,} | {li['ok']:,} | {li['same']:,} | " + " | ".join(cells) + " |")
+        if li["ids_matched_by_function"]:
+            notes.append(f"* {s['title']}: {li['ids_matched_by_function']} ids hold memory addresses or set order; "
+                         "they are matched by counting ids per test function.")
+        if li.get("ok_errors"):
+            notes.append(f"* {s['title']}: ok reported {li['ok_errors']} tests it couldn't list.")
+        for d in li["unmatched"][:10]:
+            notes.append(f"* {s['title']} lists differently: `{d}`")
+    if notes:
+        out.append("")
+        out.extend(notes)
     return "\n".join(out)
 
 
@@ -666,8 +791,10 @@ def main(argv: list[str] | None = None) -> int:
             "machine": mach,
             "outcomes": outcomes(name, spec, path, venv, args.workdir, args.timeout),
         }
-        o = entry["outcomes"]
+        entry["listing"] = listing(name, spec, path, venv, args.workdir, args.timeout)
+        o, li = entry["outcomes"], entry["listing"]
         log(f"{name}: {o['same']:,} of {o['tests']:,} tests have the same outcome")
+        log(f"{name}: pytest lists {li['pytest']:,} tests, ok {li['ok']:,}; {li['same']:,} the same")
         entry["timings"] = ({} if args.no_timings
                             else timings(name, spec, path, venv, args.rounds, args.warmup, args.timeout))
         results["suites"][name] = entry
@@ -675,6 +802,7 @@ def main(argv: list[str] | None = None) -> int:
             json.dump(results, f, indent=1, sort_keys=True)
             f.write("\n")
         print(json.dumps({name: {"outcomes": {k: o[k] for k in ("tests", "same", "different")},
+                                 "listing": {k: li[k] for k in ("pytest", "ok", "same", "ok_errors")},
                                  "timings": {k: round(v["median"], 2) for k, v in entry["timings"].items()}}}))
     if args.write and args.command == "run":
         write_docs(results)

@@ -50,8 +50,11 @@ $ ok "tests/test_users.py::test_save[sqlite-100]" tests/test_users.py::test_logi
   $ ok --json @/tmp/ok-ids.txt
   ```
 
-Ids and `--collect-only` don't work with `--pytest-compat` yet; ok stops with
-exit code 4. `--json` on its own does work there.
+Ids don't work with `--pytest-compat` yet; ok stops with exit code 4.
+`--collect-only` and `--json` do work there (see [Listing a pytest
+suite](#listing-a-pytest-suite-ok---pytest-compat---collect-only---json)),
+so an editor can list a pytest suite and run it by file and `-k`, but not
+yet one case by id.
 
 ## The event stream
 
@@ -78,7 +81,7 @@ are 1-based; `null` means unknown. The `line` of a test is the line of its
 {"event":"collected","id":"tests/test_db.py::test_count[3]","test":"tests/test_db.py::test_count","case":"3","name":"test_count","path":"tests/test_db.py","line":22,"xfail":"rounding bug, issue 12","deselected":null}
 {"event":"collected","id":"tests/test_db.py::test_vector","test":"tests/test_db.py::test_vector","case":null,"name":"test_vector","path":"tests/test_db.py","line":30,"xfail":null,"deselected":"needs pgvector"}
 {"event":"error","id":"tests/test_bad.py::test_x","test":"tests/test_bad.py::test_x","case":null,"name":"test_x","path":"tests/test_bad.py","line":3,"message":"ModuleNotFoundError: No module named 'nope'","details":"[import]\n  File ..."}
-{"event":"finish","mode":"collect","collected":3,"errors":1,"duration":0.084,"exit_code":1}
+{"event":"finish","mode":"collect","collected":3,"skipped":0,"errors":1,"duration":0.084,"exit_code":1}
 ```
 
 `collected`, one per test case, in file order:
@@ -151,11 +154,47 @@ Rough numbers, from a 4-core Linux machine with Python 3.13:
 | made-up ok suite, 300 files, 9,000 cases | 0.68 s | 0.09 s | 0.09 s |
 | Pydantic's tests, 261 files, 17,844 cases | 1.5 s (4.4 s with no `.pyc` files) | 0.23 s | 0.28 s |
 
-Pydantic's suite is pytest style, and `--collect-only` doesn't take
-`--pytest-compat` yet, so its row comes from a script that lists it the same
-way through this cache. pytest took 7.0 s to list it on the same machine. Changing a
+Pydantic's suite is pytest style. Its row was measured on December 25,
+before `--collect-only` took `--pytest-compat`, with a script that lists it
+the same way through this cache; pytest took 7.0 s to list it on the same
+machine. `bench/real_suites.py` now times `ok --pytest-compat
+--collect-only` itself, with and without the cache, on four projects' suites
+(see [ok vs pytest on real projects' suites](real-suites.md)). Changing a
 `conftest.py` or a module of the package under test relists everything
 below it.
+
+#### Listing a pytest suite: `ok --pytest-compat --collect-only --json`
+
+With `--pytest-compat`, ok lists what `ok --pytest-compat` would run, found
+the way that mode finds it: the ini file's `testpaths` (when no path is
+given) and `python_files`,
+`Test*` classes, fixture params and `pytest.mark.parametrize`, with the
+same ids pytest gives (ok builds them with pytest's own code). The events
+are the same, with these differences:
+
+* A test in a class has the class in its id and `name`:
+  `tests/test_a.py::TestUser::test_save[1]`, `"name":"TestUser::test_save"`.
+  `line` is the method's `def`.
+* `xfail` is the mark's `reason` (an empty string when it has none) when a
+  `pytest.mark.xfail` applies, `null` otherwise. A string condition is
+  evaluated, as a run would; skip marks aren't shown.
+* `deselected` is always `null` and `unchecked` always empty: there are no
+  `@ok.startup` functions in this mode.
+* A file that skips itself at module level, such as with
+  `pytest.importorskip`, lists nothing and adds one to `skipped` in
+  `finish`, as pytest counts it.
+* `-k` leaves out files before they are imported, as a run does, so a file
+  that `-k` doesn't match isn't reported even if it fails to import. pytest
+  imports every file first.
+* Only what a run understands is used. There are no collection hooks such
+  as `pytest_collection_modifyitems`, so tests a suite deselects in a hook
+  are listed (and run).
+
+These listings are cached as ok's own are, in
+`__pycache__/<name>.ok-list<N>-compat.json`, keyed also on the ini file
+(pytest.ini, pyproject.toml, tox.ini or setup.cfg). A file that skipped
+itself is cached too, so installing the package an `importorskip` was
+waiting for needs the cache cleared, as any upgraded dependency does.
 
 #### Errors
 

@@ -284,12 +284,10 @@ def test_message_drops_frames_and_carets():
     assert _message(text) == "AssertionError: assert 1 == 2\n +  where 1 = f(1)"
 
 
-def test_ids_and_collect_only_refused_in_compat_mode(tmp_path):
+def test_ids_refused_in_compat_mode(tmp_path):
     write(tmp_path, {"test_a.py": "def test_a(): pass\n"})
     code, out = run_ok(tmp_path, "--pytest-compat", "test_a.py::test_a")
     assert code == 4 and "don't work with --pytest-compat" in out
-    code, out = run_ok(tmp_path, "--pytest-compat", "--co")
-    assert code == 4 and "--collect-only doesn't work with --pytest-compat" in out
 
 
 STARTUP_SUITE = {

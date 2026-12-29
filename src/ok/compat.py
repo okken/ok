@@ -1187,6 +1187,7 @@ class CompatExecutor(Executor):
         self._strict_xfail = self.config.strict_xfail()
         self._current_path: str | None = None
         self._late_errors: list[str] = []
+        self._listing = False  # set by list_item: work out cases, call nothing
         for p in _ini_list(ini.get("pythonpath")):
             full = os.path.join(self.ini_root, p)
             if full not in sys.path:
@@ -1319,7 +1320,8 @@ class CompatExecutor(Executor):
         self._late_errors += [f"{rel}: " + _format_exc(e, "teardown") for e in errors]
 
     def run(self, item: Item) -> Iterator[dict]:
-        self._switch_module(item.path)
+        if not self._listing:
+            self._switch_module(item.path)
         ctx = self._context(item.path)
         if ctx.error is not None:
             kind = _outcome_kind(ctx.error)
@@ -1397,6 +1399,9 @@ class CompatExecutor(Executor):
             return
         for case in cases:
             full = f"{nodeid}[{case.id}]" if case.ids else nodeid
+            if self._listing:
+                yield self._listed(item, ctx, func, cls, full, name, case, marks)
+                continue
             yield self._call_case(item, ctx, func, cls, full, name, case, marks, lookup, closure, argnames, direct, static)
 
     def _direct_argnames(self, marks) -> set[str]:
@@ -1480,6 +1485,39 @@ class CompatExecutor(Executor):
             ind = set(names) if indirect is True else set(indirect or ())
             cases = add(list(names), sets, ids, idfn, ind)
         return cases
+
+    # --- listing (ok --pytest-compat --collect-only) ---
+
+    def list_item(self, item: Item) -> Iterator[dict]:
+        """What ``run`` would run for ``item``, without setting up a fixture or calling a test.
+
+        Imports the file and its conftest.py files and works out every case,
+        as a run does. Yields one dict per case with outcome ``"listed"``
+        (plus ``name``, the item's name, and ``xfail``), or the ERROR or
+        SKIPPED result a run would give when the file or the test can't be
+        collected.
+        """
+        self._listing = True
+        try:
+            yield from self.run(item)
+        finally:
+            self._listing = False
+
+    def _listed(self, item, ctx, func, cls, nodeid, name, case, marks) -> dict:
+        r = self._result(nodeid, item, "listed", time.perf_counter())
+        if cls is not None:
+            r["lineno"] = _def_line(func) or item.lineno  # the method, not its class
+        all_marks = list(case.marks) + marks
+        xfail = None
+        if any(m.name == "xfail" for m in all_marks) or _attr(func, "__ok_xfail__") is not None:
+            node = Node(nodeid, nodeid.split("::")[-1], name, func, cls, ctx.module, item.path, all_marks, self.config, case)
+            try:
+                xfail = self._xfail(node, all_marks, ctx)
+            except Exception:  # noqa: BLE001 - a condition that fails is the run's to report
+                xfail = None
+        r["name"] = item.name
+        r["xfail"] = xfail["reason"] if xfail is not None else None
+        return r
 
     def _call_case(self, item, ctx, func, cls, nodeid, name, case, marks, lookup, closure, argnames, direct, static) -> dict:
         start = time.perf_counter()
@@ -1626,14 +1664,34 @@ class CompatExecutor(Executor):
 # --- discovery ----------------------------------------------------------------------
 
 
+def _def_line(func) -> int | None:
+    """The line of a function's ``def``, below its decorators (where co_firstlineno points)."""
+    import linecache
+
+    code = getattr(func, "__code__", None)
+    if code is None:
+        return None
+    line = code.co_firstlineno
+    for n in range(line, line + 50):
+        text = linecache.getline(code.co_filename, n).lstrip()
+        if not text:
+            break
+        if text.startswith(("def ", "async def ")):
+            return n
+    return line
+
+
 def compat_paths(paths: list[str], root: str) -> list[str]:
-    """``ok --pytest-compat`` with no paths runs the ini file's ``testpaths``, like pytest."""
-    if paths != ["."]:
+    """``ok --pytest-compat`` with no paths runs the ini file's ``testpaths``, like pytest.
+
+    Empty when there are none of either, which leaves it to ok's own default.
+    """
+    if paths:
         return paths
     ini_root, _, ini = find_ini(root)
     testpaths = [os.path.join(ini_root, p) for p in _ini_list(ini.get("testpaths"))]
     testpaths = [p for p in testpaths if os.path.exists(p)]
-    return [os.path.relpath(p, root) for p in testpaths] or paths
+    return [os.path.relpath(p, root) for p in testpaths]
 
 
 def _scan(path: str, func_prefixes, class_prefixes) -> tuple[list[tuple[str, int, bool]], bool]:
@@ -1738,8 +1796,20 @@ def _walk(directory: str, file_patterns, norecurse, seen: set | None = None) -> 
         yield from _walk(d, file_patterns, norecurse, seen)
 
 
-def iter_compat_batches(paths: list[str], keyword: str | None = None, root: str | None = None) -> Iterator[Item | list[Item]]:
-    """Like ``discover.iter_batches`` but finds pytest-style tests, including ``Test*`` classes."""
+def compat_test_file(root: str | None = None):
+    """A ``name -> bool`` that says whether a file name is a test file under the ini's python_files."""
+    _, _, ini = find_ini(os.path.abspath(root or os.getcwd()))
+    patterns = _ini_list(ini.get("python_files")) or INI_DEFAULTS["python_files"]
+    return lambda name: any(fnmatch.fnmatch(name, p) for p in patterns)
+
+
+def iter_compat_files(paths: list[str], root: str | None = None) -> Iterator[tuple[str, str, list, Any]]:
+    """(path, relpath, tests, high) for each test file: tests are (name, lineno, is_class).
+
+    ``high()`` says whether the file may use a module, class or package fixture
+    (its own or from a conftest.py), so a run keeps it on one worker. It's a
+    function so the conftest.py files are only read when a run asks.
+    """
     root = os.path.abspath(root or os.getcwd())
     ini_root, _, ini = find_ini(root)
     file_patterns = _ini_list(ini.get("python_files")) or INI_DEFAULTS["python_files"]
@@ -1764,8 +1834,16 @@ def iter_compat_batches(paths: list[str], keyword: str | None = None, root: str 
                 raise FileNotFoundError(p)
 
     for path in files():
-        rel = os.path.relpath(path, root)
         tests, high = _scan(path, func_prefixes, class_prefixes)
+        if tests:
+            yield path, os.path.relpath(path, root), tests, (
+                lambda high=high, d=os.path.dirname(path): high or conftest_high(d)
+            )
+
+
+def iter_compat_batches(paths: list[str], keyword: str | None = None, root: str | None = None) -> Iterator[Item | list[Item]]:
+    """Like ``discover.iter_batches`` but finds pytest-style tests, including ``Test*`` classes."""
+    for path, rel, tests, high in iter_compat_files(paths, root):
         items = []
         for name, lineno, is_class in tests:
             it = Item(path, name, lineno, rel)
@@ -1774,7 +1852,7 @@ def iter_compat_batches(paths: list[str], keyword: str | None = None, root: str 
             items.append(it)
         if not items:
             continue
-        if high or conftest_high(os.path.dirname(path)):
+        if high():
             yield items
         else:
             yield from items
