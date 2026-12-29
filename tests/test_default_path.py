@@ -7,9 +7,10 @@ TEST = "def test_it(): pass\n"
 
 
 def listed(directory, *args):
+    """The ids ok lists, with / between directories (ok writes \\ on Windows)."""
     code, out = run_ok(directory, "--collect-only", *args)
     assert code == 0, out
-    return sorted(line for line in out.splitlines() if "::" in line)
+    return sorted(line.replace("\\", "/") for line in out.splitlines() if "::" in line)
 
 
 def test_tests_directory_is_the_default(tmp_path):

@@ -328,4 +328,4 @@ def test_default_paths(tmp_path, ini, args, expected):
     })
     code, out = run_ok(tmp_path, "--pytest-compat", "--collect-only", *args)
     assert code == 0, out
-    assert sorted(line for line in out.splitlines() if "::" in line) == expected
+    assert sorted(_ok_ids(out)) == expected
