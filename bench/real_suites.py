@@ -21,8 +21,8 @@ builds pydantic-core from source, so it needs a Rust toolchain.
 
 Results go to ``bench/real_suites_results.json``, one entry per suite, so a
 run of one suite keeps the others. ``--write`` (or ``write``) renders them
-into docs/real-suites.md, and the short table into README.md and
-docs/ok-vs-pytest.md, between ``<!-- real-suites:...:start/end -->`` markers.
+into docs/real-suites.md, the short table into README.md and
+docs/ok-vs-pytest.md, and the listing table into docs/ok-vs-pytest.md, between ``<!-- real-suites:...:start/end -->`` markers.
 
 Timing runs are interleaved (one run of every command, then the next round)
 after one untimed warm-up round, and the median is used. Times are wall time
@@ -605,6 +605,19 @@ def short_table(results: dict) -> str:
             f"[ok vs pytest on real projects' suites]({{doc}}).\n\n" + "\n".join(rows))
 
 
+def short_listing_table(results: dict) -> str:
+    """How long listing takes: what an editor waits for each time it reloads the tests."""
+    rows = ["| suite | tests | pytest | ok, first time | ok, nothing changed |", "|---|---|---|---|---|"]
+    for name in SUITES:
+        s = results["suites"].get(name)
+        if not s or "listing" not in s:
+            continue
+        t = s["timings"]
+        cells = [secs(t[m]["median"]) if m in t else "-" for m in LISTING_MODES]
+        rows.append(f"| {s['title']} | {s['listing']['ok']:,} | " + " | ".join(cells) + " |")
+    return "\n".join(rows)
+
+
 def _date(iso: str) -> str:
     d = datetime.date.fromisoformat(iso[:10])
     return f"{d:%B} {d.day} {d.year}"
@@ -753,6 +766,7 @@ def write_docs(results: dict) -> None:
         doc = os.path.relpath(DOC, os.path.dirname(path)).replace(os.sep, "/")
         if replace_block(path, "table", short_table(results).replace("{doc}", doc)):
             log(f"wrote {os.path.relpath(path, REPO)}")
+        replace_block(path, "listing", short_listing_table(results))
 
 
 def load_results(path: str) -> dict:

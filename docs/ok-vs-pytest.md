@@ -130,9 +130,29 @@ Real projects' suites, run unchanged with `ok --pytest-compat`:
 
 On these suites most of the time is the tests themselves, so the gap is
 smaller than on trivial tests. ok's first result comes well before
-`pytest --collect-only` alone finishes; see
-[ok vs pytest on real projects' suites](real-suites.md) for those times,
-the versions behind each number, and how to rerun them.
+`pytest --collect-only` alone finishes.
+
+### Listing tests (`--collect-only`)
+
+An editor such as VS Code lists the tests again whenever it reloads them, so
+you wait for this often, not only when you run tests. These are the same
+suites on the same machine: `pytest --collect-only` against
+`ok --pytest-compat --collect-only`. ok keeps each file's listing, so when
+nothing has changed it doesn't import the files again. "First time" is with
+that cache empty (`.pyc` files are kept, as they are for pytest).
+
+<!-- real-suites:listing:start -->
+| suite | tests | pytest | ok, first time | ok, nothing changed |
+|---|---|---|---|---|
+| Flask | 494 | 0.29s | 0.22s | 0.09s |
+| httpx | 1,418 | 0.49s | 0.31s | 0.08s |
+| FastAPI | 5,255 | 3.1s | 2.0s | 0.39s |
+| Pydantic | 17,888 | 3.3s | 1.2s | 0.51s |
+| Cards | 478 | 0.29s | 0.20s | 0.08s |
+<!-- real-suites:listing:end -->
+
+See [ok vs pytest on real projects' suites](real-suites.md) for the versions
+behind each number, and how to rerun them.
 
 ## When to use which
 
