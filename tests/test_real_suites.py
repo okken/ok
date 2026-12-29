@@ -57,6 +57,37 @@ def test_compare_outcomes_matches_by_id_and_by_function():
     assert o["unmatched"] == []
 
 
+def test_reads_listings():
+    rs = _module()
+    pytest_text = (
+        "tests/test_a.py::test_one\n"
+        "tests/test_a.py::TestC::test_s[x-1]\n"
+        "\n"
+        "========== ERRORS ==========\n"
+        "ERROR tests/test_b.py::test_x - boom\n"
+        "2 tests collected, 1 error in 0.01s\n"
+    )
+    assert rs.read_pytest_ids(pytest_text) == ["tests/test_a.py::test_one", "tests/test_a.py::TestC::test_s[x-1]"]
+    ok_text = "\n".join(json.dumps(e) for e in [
+        {"event": "start"},
+        {"event": "collected", "id": "tests/test_a.py::test_one"},
+        {"event": "error", "id": "tests/test_b.py::test_x"},
+        {"event": "finish"},
+    ])
+    assert rs.read_ok_listing(ok_text) == (["tests/test_a.py::test_one"], 1)
+
+
+def test_compare_listings_matches_by_id_and_by_function():
+    rs = _module()
+    pt = ["t.py::a", "t.py::b[1]", "t.py::c[<object at 0x7f00>]", "t.py::d[{1, 2}]", "t.py::e"]
+    ok = ["t.py::a", "t.py::b[2]", "t.py::c[<object at 0x7f99>]", "t.py::d[{2, 1}]", "t.py::f"]
+    li = rs.compare_listings(pt, ok)
+    assert li["pytest"] == li["ok"] == 5
+    assert li["same"] == 4  # a and c by id; b and d by count per function
+    assert li["ids_matched_by_function"] == 2
+    assert li["unmatched"] == ["t.py::e: pytest 1, ok 0", "t.py::f: pytest 0, ok 1"]
+
+
 def _results():
     machine = {"os": "Darwin 24.1", "cpu": "Apple M2", "cores": 8, "ram_gb": 16, "python": "3.13.1", "note": ""}
     ok = {"version": "0.2.0.dev0", "commit": "abcdef1234567", "dirty": False}
@@ -73,12 +104,15 @@ def _results():
             "outcomes": {"pytest": {"passed": 10}, "ok": {"passed": 10}, "tests": 10, "same": 10, "different": 0,
                          "ids_matched_by_function": 0, "module_skip_files": 0, "differences": [], "unmatched": []},
             "timings": timings,
+            "listing": {"pytest": 10, "ok": 10, "same": 10, "ids_matched_by_function": 0, "unmatched": [],
+                        "ok_errors": 0},
         }
 
     return {"suites": {
         "flask": suite("flask", "Flask", {
             "pytest": timing(2.0), "pytest -n 4": timing(1.5), "ok -n 0": timing(1.0, 0.15),
-            "ok -n 4": timing(0.5, 0.2), "pytest --collect-only": timing(0.42)}),
+            "ok -n 4": timing(0.5, 0.2), "pytest --collect-only": timing(0.42),
+            "ok --collect-only": timing(0.31), "ok --collect-only, cached": timing(0.05)}),
         "httpx": suite("httpx", "httpx", {
             "pytest": timing(7.0), "ok -n 0": timing(5.0, 0.3), "pytest --collect-only": timing(0.7)}),
     }}
@@ -94,6 +128,16 @@ def test_renders_tables_with_versions_machine_and_date():
     assert "| Flask | 2.0s | 1.5s | 1.0s | 0.50s | 4.0x faster (`ok -n 4`) |" in full
     assert "| httpx | 7.0s | can't (fixed port) | 5.0s | can't (fixed port) | 1.4x faster (`ok -n 0`) |" in full
     assert "| Flask | 0.42s | 0.15s |" in full
+    assert "| Flask | 10 | 10 | 10 | 0.42s | 0.31s | 0.05s |" in full
+    assert "| httpx | 10 | 10 | 10 | 0.70s | - | - |" in full
+
+
+def test_results_from_before_the_listing_check_render():
+    rs = _module()
+    results = _results()
+    for s in results["suites"].values():
+        del s["listing"]
+    assert "### Listing tests" not in rs.full_block(results)
     short = rs.short_table(_results())
     assert short.startswith("8-core Darwin, Python 3.13.1, December 27 2026; median of 3 runs.")
     assert "| Flask | 10 | 10 | 2.0s | 1.5s | 1.0s | 0.50s |" in short

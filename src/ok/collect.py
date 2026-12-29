@@ -16,6 +16,13 @@ startup value are listed as unchecked, and a run decides them.
 What each file lists is cached (see ``listcache.py``) when no startup values
 are in play, so a file that hasn't changed is neither parsed nor imported.
 
+With ``--pytest-compat`` the files, tests and cases are found the way a
+compat run finds them (``compat.py``): ``Test*`` classes, fixture params and
+``pytest.mark.parametrize``, with pytest's ids. There are no startup
+functions in that mode. A file that skips itself at module level (as with
+``pytest.importorskip``) lists nothing and is counted as skipped, as pytest
+counts it.
+
 Each test case is passed to ``reporter.collected`` as a dict; problems that
 keep a test (or a whole file) from being listed go to ``reporter.collect_error``.
 """
@@ -43,6 +50,7 @@ class Collection:
     def __init__(self) -> None:
         self.count = 0
         self.errors = 0
+        self.skipped = 0  # files skipped at module level (--pytest-compat)
         self.session_errors: list[str] = []
         self.duration = 0.0
 
@@ -61,6 +69,11 @@ def collect(opts, reporter, startup: bool = True) -> Collection:
     result = Collection()
     t0 = time.perf_counter()
     reporter.collect_start(opts)
+    if opts.compat:
+        _collect_compat(opts, reporter, result)
+        result.duration = time.perf_counter() - t0
+        reporter.collect_finish(result)
+        return result
     started = None
     try:
         try:
@@ -106,6 +119,73 @@ def _list_file(ex, cache, root: str, path: str, startup, opts):
         if cache is not None and all(kind == "test" for kind, _ in found):
             cache.store(path, conftests, tests, [r for _, r in found])
     return _filter(path, rel, tests, found, opts)
+
+
+def _collect_compat(opts, reporter, result: Collection) -> None:
+    from ok.compat import compat_test_file, find_ini, iter_compat_files
+    from ok.listcache import ListCache, _stamp
+    from ok.runner import _executor
+
+    root = os.path.abspath(opts.root)
+    ini_root, inipath, _ = find_ini(root)
+    ex = None
+    cache = ListCache(root, "none", is_test_file=compat_test_file(root),
+                      extra=["pytest-compat", inipath, _stamp(inipath) if inipath else None], tag="-compat")
+    for path, rel, tests, _high in iter_compat_files(opts.paths, root):
+        conftests = _conftests_between(ini_root, os.path.dirname(path))
+        entry = cache.load(path, conftests)
+        if entry is not None:
+            found = [("skipped" if r.get("skipped") else "test", r) for r in entry["records"]]
+        else:
+            if ex is None:  # nothing to import when every file comes from the cache
+                ex = _executor(opts.root, capture=True, compat=True, rewrite=opts.rewrite)
+            found = _list_compat_file(ex, path, rel, tests)
+            if not any(kind == "error" for kind, _ in found):
+                # A file that skips itself is kept too, like any listing, until it or what it
+                # depends on changes (an installed package isn't tracked; see listcache.py).
+                cache.store(path, conftests, [list(t) for t in tests],
+                            [{**r, "skipped": True} if kind == "skipped" else r for kind, r in found])
+        kept = _filter(path, rel, [], found, opts)
+        if any(kind == "skipped" for kind, _ in kept):
+            result.skipped += 1
+        for kind, record in kept:
+            if kind == "test":
+                result.count += 1
+                reporter.collected(record)
+            elif kind == "error":
+                result.errors += 1
+                reporter.collect_error(record)
+    if ex is not None:
+        result.session_errors += ex.close()
+
+
+def _list_compat_file(ex, path: str, rel: str, tests: list) -> list:
+    """("test", record), ("error", record) or ("skipped", record) for one pytest-style test file."""
+    import io
+
+    from ok.execute import SKIPPED, _maybe_capture
+
+    found = []
+    out = io.StringIO()  # pytest captures what test modules print while collecting; so does this
+    with _maybe_capture(True, out):
+        for name, lineno, _is_class in tests:
+            item = Item(path, name, lineno, rel)
+            for r in ex.list_item(item):
+                record = _record(item, r["nodeid"], _case_of(r["nodeid"]))
+                record["lineno"] = r["lineno"]
+                if r["outcome"] == "listed":
+                    found.append(("test", {**record, "xfail": r["xfail"], "deselected": None, "unchecked": []}))
+                elif r["outcome"] == SKIPPED:
+                    found.append(("skipped", {**record, "longrepr": r["longrepr"]}))
+                else:
+                    found.append(("error", {**record, "longrepr": r["longrepr"]}))
+    return found
+
+
+def _case_of(nodeid: str) -> str | None:
+    from ok.discover import split_nodeid
+
+    return split_nodeid(nodeid)[2]
 
 
 def _filter(path: str, rel: str, tests: list, found: list, opts) -> list:
@@ -232,8 +312,8 @@ class TextCollectReporter:
         note = ""
         if r["deselected"]:
             note = f" (deselected: {r['deselected']})"
-        elif r["xfail"]:
-            note = f" (xfail: {r['xfail']})"
+        elif r["xfail"] is not None:
+            note = f" (xfail: {r['xfail']})" if r["xfail"] else " (xfail)"
         if r["unchecked"]:
             note += f" (only_if not checked: {'; '.join(r['unchecked'])})"
         self.out.write(f"{r['nodeid']}{note}\n")
@@ -247,6 +327,8 @@ class TextCollectReporter:
         for err in c.session_errors:
             self.out.write(f"\nERROR\n{err}\n")
         line = f"{c.count} test{'s' if c.count != 1 else ''} collected"
+        if c.skipped:
+            line += f", {c.skipped} skipped"
         if c.errors:
             line += f", {c.errors} error{'s' if c.errors != 1 else ''}"
         self.out.write(f"\n{line} in {c.duration:.2f}s\n")

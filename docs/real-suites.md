@@ -50,10 +50,14 @@ For each suite it:
 
 1. runs pytest with a small plugin that records each test's outcome by node
    id, and `ok --pytest-compat -n 0 -v`, and matches the two;
-2. times `pytest`, `pytest -n 4`, `ok -n 0`, `ok -n 4` (all with
-   `--pytest-compat` for ok) and `pytest --collect-only`, one untimed
-   warm-up round and then interleaved rounds, and takes the median;
-3. records the project's commit and the installed versions of the project,
+2. lists the tests with `pytest --collect-only -q` and
+   `ok --pytest-compat --collect-only --json`, and matches the ids;
+3. times `pytest`, `pytest -n 4`, `ok -n 0`, `ok -n 4` (all with
+   `--pytest-compat` for ok), `pytest --collect-only`, and
+   `ok --pytest-compat --collect-only` twice: once with ok's listing cache
+   cleared first and once reading it. One untimed warm-up round, then
+   interleaved rounds, and the median of each;
+4. records the project's commit and the installed versions of the project,
    pytest and pytest-xdist, ok's version and commit, the machine, Python
    and the date, in `bench/real_suites_results.json`.
 
