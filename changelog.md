@@ -58,8 +58,8 @@ TEMPLATE_END
   times `ok --pytest-compat --collect-only` with and without its cache
 - The `finish` event of `--collect-only --json` has `skipped`: files skipped
   at module level (`--pytest-compat` only)
-- An `@ok.resource(...)` mark can be named once (`workdir = ok.resource("workdir")`)
-  and imported by the test files that use it
+- An `ok.resource(...)` decorator can be named once
+  (`workdir = ok.resource("workdir")`) and imported by the test files that use it
 - `--pytest-compat` runs tests marked `pytest.mark.xdist_group` on one worker,
   one at a time, so suites like FastAPI's pass in parallel
 

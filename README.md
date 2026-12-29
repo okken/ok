@@ -366,10 +366,11 @@ def test_writes_config():
     ...
 ```
 
-To use the same mark in many files, give it a name in one place and import it:
+To use the same `@ok.resource` in many files, give it a name in one place and
+import it:
 
 ```python
-# tests/marks.py
+# tests/resources.py
 import ok
 
 workdir = ok.resource("workdir")
@@ -377,7 +378,7 @@ workdir = ok.resource("workdir")
 
 ```python
 # tests/test_config.py
-from marks import workdir
+from resources import workdir
 
 
 @workdir
@@ -406,9 +407,9 @@ remember on the command line.
   It can't see a fixture that `conftest.py` imports from another module; a
   test that turns out to use one is reported as an error instead of running
   alongside other resource tests. Define the fixture with `@ok.fixture` in the
-  test file or a `conftest.py`, or mark the test with `@ok.resource`. A shared
-  mark is found through imports of your own files, as long as it is a plain
-  `name = ok.resource(...)` at the top level of one.
+  test file or a `conftest.py`, or put `@ok.resource` on the test. A named one
+  like `workdir` above is found through imports of your own files, as long as
+  it is a plain `name = ok.resource(...)` at the top level of one.
 * With `-n 0` everything runs one at a time anyway.
 
 ### Checking the setup before tests run
