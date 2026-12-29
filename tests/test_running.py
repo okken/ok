@@ -396,6 +396,32 @@ def test_messages_bigger_than_a_pipe_full_still_reach_workers():
         raise AssertionError("expected an empty queue")
 
 
+def test_worker_takes_its_turn_even_if_select_never_wakes_it():
+    # With several workers waiting on one pipe, macOS sometimes never wakes one
+    # of them from select(), though there is something to read. That left a
+    # worker, and so the whole run, waiting forever. Here select() never sees anything.
+    import os
+    import select
+
+    from ok.runner import _PipeQueue
+
+    if os.name == "nt":
+        ok.skip("forked workers are Linux and macOS only")
+
+    def never_ready(r, w, x, timeout=None):
+        assert timeout is not None, "would wait forever"
+        return [], [], []
+
+    q = _PipeQueue(shared=True)
+    q.put("work")
+    real, select.select = select.select, never_ready
+    try:
+        got = q.get()
+    finally:
+        select.select = real
+    assert got == "work"
+
+
 def test_multiprocessing_workers_still_work_when_asked_for(tmp_path):
     # Windows always uses them; OK_WORKERS=multiprocessing picks them elsewhere.
     write(tmp_path, {

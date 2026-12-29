@@ -71,6 +71,11 @@ TEMPLATE_END
   first. An explicit `ok --pytest-compat .` now runs everything; it used to
   run `testpaths`
 
+### Fixed
+
+- On macOS, a parallel run could hang forever once in a while: the system
+  sometimes doesn't wake a worker that is waiting its turn for the next test
+
 ## [0.3.1] - 29-Dec-2026
 
 

@@ -771,6 +771,8 @@ class _PipeQueue:
     so two workers never split one between them.
     """
 
+    RECHECK = 0.02  # longest wait, in seconds, before looking for the token again
+
     class Empty(Exception):
         pass
 
@@ -838,14 +840,20 @@ class _PipeQueue:
         import select
 
         while True:
-            left = None if deadline is None else max(0.0, deadline - time.monotonic())
-            if not select.select([self.token[0]], [], [], left)[0]:
-                return False
+            left = self.RECHECK
+            if deadline is not None:
+                left = min(left, max(0.0, deadline - time.monotonic()))
+            # Try the read whatever select says: with several processes waiting
+            # on one pipe, macOS sometimes never wakes one of them, though the
+            # token is there. Waiting on select alone hung whole runs.
+            select.select([self.token[0]], [], [], left)
             try:
                 if os.read(self.token[0], 1):
                     return True
             except BlockingIOError:
-                pass  # another worker took it first
+                pass  # another worker has it
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
 
     def _read(self, n: int):
         buf = b""
