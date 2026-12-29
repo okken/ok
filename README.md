@@ -366,6 +366,29 @@ def test_writes_config():
     ...
 ```
 
+To use the same mark in many files, give it a name in one place and import it:
+
+```python
+# tests/marks.py
+import ok
+
+workdir = ok.resource("workdir")
+```
+
+```python
+# tests/test_config.py
+from marks import workdir
+
+
+@workdir
+def test_writes_config():
+    ...
+```
+
+Coming from pytest-xdist? `@ok.resource("name")` does the job of
+`@pytest.mark.xdist_group("name")`, with nothing like `--dist loadgroup` to
+remember on the command line.
+
 * Every test that reaches the fixture, directly or through other fixtures,
   runs on one worker, one at a time. The rest of the suite stays parallel on
   the other workers.
@@ -383,7 +406,9 @@ def test_writes_config():
   It can't see a fixture that `conftest.py` imports from another module; a
   test that turns out to use one is reported as an error instead of running
   alongside other resource tests. Define the fixture with `@ok.fixture` in the
-  test file or a `conftest.py`, or mark the test with `@ok.resource`.
+  test file or a `conftest.py`, or mark the test with `@ok.resource`. A shared
+  mark is found through imports of your own files, as long as it is a plain
+  `name = ok.resource(...)` at the top level of one.
 * With `-n 0` everything runs one at a time anyway.
 
 ### Checking the setup before tests run
@@ -536,7 +561,9 @@ in classes), `request`, `Test*` classes, the parametrize, skip, skipif,
 xfail, usefixtures, filterwarnings and anyio marks, the common built-in
 fixtures (tmp_path, monkeypatch, capsys, caplog, recwarn, ...), fixtures from
 installed plugins, `filterwarnings` from the ini file, and pytest's default
-import mode. pytest must be installed; ok uses it as a library for
+import mode. Tests marked `xdist_group` run on one worker, one at a time (see
+[Shared resources](#shared-resources)); all groups share that worker, and a
+mark set by a hook, inside `pytest.param` or on a base class isn't seen. pytest must be installed; ok uses it as a library for
 `pytest.raises`, `approx` and the like. Asserts are rewritten as in pytest
 (see [Failing asserts](#failing-asserts); `--assert=plain` turns that off). There is no hook system beyond
 `pytest_addoption` and `pytest_make_parametrize_id`.

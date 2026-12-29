@@ -101,9 +101,10 @@ ids hold memory addresses, so pytest-xdist's workers collect "different"
 tests and stop. ok's workers don't need to agree on a collection, so
 `ok -n 4` runs it.
 
-**Flaky in parallel.** Two FastAPI tutorial tests write the same
-`./log.txt`, so with 4 workers one of them can fail now and then, under
-pytest-xdist and ok alike. The outcome check runs ok in one process.
+**Tests that can't overlap.** Some FastAPI tests share `./log.txt` and
+`./static`, and mark themselves `xdist_group("workdir_lock")`. ok runs those
+on one worker, one at a time; pytest-xdist does with `--dist loadgroup`. The
+outcome check runs ok in one process.
 
 **Network.** A few httpx tests reach the internet. On a machine whose only
 way out is a proxy, they fail under both runners, because the suite's own

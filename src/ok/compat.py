@@ -45,7 +45,7 @@ from types import ModuleType, SimpleNamespace
 from typing import Any, Iterator
 
 from ok.api import Skipped as OkSkipped
-from ok.discover import SKIP_DIRS, Item, _conftests_between
+from ok.discover import SKIP_DIRS, Item, _conftests_between, _constant_names
 from ok.execute import ERROR, FAILED, PASSED, SKIPPED, Executor, _format_exc, _maybe_capture
 
 XFAILED, XPASSED = "xfailed", "xpassed"
@@ -1694,16 +1694,18 @@ def compat_paths(paths: list[str], root: str) -> list[str]:
     return [os.path.relpath(p, root) for p in testpaths]
 
 
-def _scan(path: str, func_prefixes, class_prefixes) -> tuple[list[tuple[str, int, bool]], bool]:
-    """Tests (functions and classes) in a file, and whether it may use a module/class fixture."""
+def _scan(path: str, func_prefixes, class_prefixes) -> tuple[list[tuple[str, int, bool]], bool, _Marked | None]:
+    """Tests (functions and classes) in a file, whether it may use a module/class fixture,
+    and the marks that may be an ``xdist_group`` (None if there are none)."""
     with open(path, "rb") as f:
         source = f.read()
     try:
         tree = ast.parse(source, filename=path)
     except SyntaxError as e:
-        return [("<module>", e.lineno or 1, False)], False
+        return [("<module>", e.lineno or 1, False)], False, None
     found: list[tuple[str, int, bool]] = []
     high_scope = False
+    marked = _Marked()
 
     def visit(body):
         nonlocal high_scope
@@ -1711,10 +1713,17 @@ def _scan(path: str, func_prefixes, class_prefixes) -> tuple[list[tuple[str, int
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 if node.name.startswith(func_prefixes) and not _is_fixture(node):
                     found.append((node.name, node.lineno, False))
+                    marked.add(node.name, node.decorator_list)
                 high_scope = high_scope or any(_high_scope_fixture(d) for d in node.decorator_list)
             elif isinstance(node, ast.ClassDef):
                 if node.name.startswith(class_prefixes):
                     found.append((node.name, node.lineno, True))
+                    marked.add(node.name, node.decorator_list)
+                    for sub in node.body:  # a class runs on one worker, so one grouped method groups it
+                        if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            marked.add(node.name, sub.decorator_list)
+                        else:
+                            marked.add(node.name, _pytestmark(sub))
                 for sub in node.body:
                     if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         high_scope = high_scope or any(_high_scope_fixture(d) for d in sub.decorator_list)
@@ -1732,6 +1741,7 @@ def _scan(path: str, func_prefixes, class_prefixes) -> tuple[list[tuple[str, int
                     if local.startswith(func_prefixes) or local.startswith(class_prefixes):
                         found.append((local, node.lineno, local.startswith(class_prefixes)))
             elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                marked.add(None, _pytestmark(node))
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 for t in targets:
                     if isinstance(t, ast.Name) and t.id.startswith(func_prefixes) and isinstance(node.value, ast.Name):
@@ -1744,7 +1754,50 @@ def _scan(path: str, func_prefixes, class_prefixes) -> tuple[list[tuple[str, int
         if entry[0] not in seen:
             seen.add(entry[0])
             unique.append(entry)
-    return unique, high_scope
+    if not marked.marks:
+        return unique, high_scope, None
+    marked.tree = tree  # only now: visit() refers to itself, so what it uses isn't freed right away
+    return unique, high_scope, marked
+
+
+class _Marked:
+    """Marks in a file that may put a test in an ``xdist_group``: ``marks`` holds
+    (test name, expression) pairs, with None for the whole module's ``pytestmark``."""
+
+    __slots__ = ("tree", "marks")
+
+    def __init__(self):
+        self.tree: ast.Module | None = None
+        self.marks: list[tuple[str | None, ast.expr]] = []
+
+    def add(self, name: str | None, exprs) -> None:
+        for e in exprs:
+            # A call to something else (@pytest.mark.parametrize(...), @patch(...)) isn't a shared mark.
+            if not isinstance(e, ast.Call) or _xdist_group(e):
+                self.marks.append((name, e))
+
+
+def _pytestmark(node) -> list:
+    """The marks in ``pytestmark = ...``, in a module or a class; [] for any other statement."""
+    if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
+        return []
+    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    if not any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in targets):
+        return []
+    return node.value.elts if isinstance(node.value, (ast.List, ast.Tuple)) else [node.value]
+
+
+def _xdist_group(expr: ast.expr) -> tuple[str, ...]:
+    """The group in ``pytest.mark.xdist_group("name")``; () for any other expression."""
+    func = expr.func if isinstance(expr, ast.Call) else expr
+    if not isinstance(func, ast.Attribute) or func.attr != "xdist_group":
+        return ()
+    value = None
+    if isinstance(expr, ast.Call):
+        value = expr.args[0] if expr.args else next((k.value for k in expr.keywords if k.arg == "name"), None)
+    if value is None:
+        return ("default",)  # as pytest-xdist names it
+    return (_constant_names(value),)
 
 
 def _is_fixture(node) -> bool:
@@ -1803,12 +1856,13 @@ def compat_test_file(root: str | None = None):
     return lambda name: any(fnmatch.fnmatch(name, p) for p in patterns)
 
 
-def iter_compat_files(paths: list[str], root: str | None = None) -> Iterator[tuple[str, str, list, Any]]:
-    """(path, relpath, tests, high) for each test file: tests are (name, lineno, is_class).
+def iter_compat_files(paths: list[str], root: str | None = None) -> Iterator[tuple[str, str, list, Any, Any]]:
+    """(path, relpath, tests, high, grouped) for each test file: tests are (name, lineno, is_class).
 
     ``high()`` says whether the file may use a module, class or package fixture
     (its own or from a conftest.py), so a run keeps it on one worker. It's a
-    function so the conftest.py files are only read when a run asks.
+    function so the conftest.py files are only read when a run asks. So is
+    ``grouped()``, the names of the tests marked ``pytest.mark.xdist_group``.
     """
     root = os.path.abspath(root or os.getcwd())
     ini_root, _, ini = find_ini(root)
@@ -1823,6 +1877,20 @@ def iter_compat_files(paths: list[str], root: str | None = None) -> Iterator[tup
             by_dir[directory] = any(_scan(c, (), ())[1] for c in _conftests_between(ini_root, directory))
         return by_dir[directory]
 
+    marks = None
+
+    def groups(path: str, tests: list, marked: _Marked | None) -> set[str]:
+        nonlocal marks
+        if marked is None:
+            return set()
+        if marks is None:
+            from ok.marks import Marks
+
+            pythonpath = tuple(os.path.join(ini_root, p) for p in _ini_list(ini.get("pythonpath")))
+            marks = Marks(ini_root, _xdist_group, pythonpath)
+        found = {name for name, expr in marked.marks if marks.names(expr, path, marked.tree)}
+        return {name for name, _, _ in tests} if None in found else found
+
     def files():
         for p in paths:
             p = os.path.abspath(p)
@@ -1834,16 +1902,21 @@ def iter_compat_files(paths: list[str], root: str | None = None) -> Iterator[tup
                 raise FileNotFoundError(p)
 
     for path in files():
-        tests, high = _scan(path, func_prefixes, class_prefixes)
+        tests, high, marked = _scan(path, func_prefixes, class_prefixes)
         if tests:
             yield path, os.path.relpath(path, root), tests, (
                 lambda high=high, d=os.path.dirname(path): high or conftest_high(d)
-            )
+            ), lambda path=path, tests=tests, marked=marked: groups(path, tests, marked)
 
 
-def iter_compat_batches(paths: list[str], keyword: str | None = None, root: str | None = None) -> Iterator[Item | list[Item]]:
-    """Like ``discover.iter_batches`` but finds pytest-style tests, including ``Test*`` classes."""
-    for path, rel, tests, high in iter_compat_files(paths, root):
+def iter_compat_batches(paths: list[str], keyword: str | None = None, root: str | None = None) -> Iterator[tuple[Item | list[Item], bool]]:
+    """Like ``discover.iter_batches`` but finds pytest-style tests, including ``Test*`` classes.
+
+    Tests in any ``xdist_group`` go to the worker that runs resource tests,
+    one at a time. pytest-xdist does this only with ``--dist loadgroup``, and
+    can run different groups at the same time.
+    """
+    for path, rel, tests, high, grouped in iter_compat_files(paths, root):
         items = []
         for name, lineno, is_class in tests:
             it = Item(path, name, lineno, rel)
@@ -1852,7 +1925,9 @@ def iter_compat_batches(paths: list[str], keyword: str | None = None, root: str 
             items.append(it)
         if not items:
             continue
+        groups = grouped()
         if high():
-            yield items
+            yield items, any(i.name in groups for i in items)
         else:
-            yield from items
+            for item in items:
+                yield item, item.name in groups

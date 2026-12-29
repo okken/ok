@@ -131,7 +131,7 @@ def _collect_compat(opts, reporter, result: Collection) -> None:
     ex = None
     cache = ListCache(root, "none", is_test_file=compat_test_file(root),
                       extra=["pytest-compat", inipath, _stamp(inipath) if inipath else None], tag="-compat")
-    for path, rel, tests, _high in iter_compat_files(opts.paths, root):
+    for path, rel, tests, _high, _grouped in iter_compat_files(opts.paths, root):
         conftests = _conftests_between(ini_root, os.path.dirname(path))
         entry = cache.load(path, conftests)
         if entry is not None:

@@ -126,11 +126,12 @@ UNKNOWN = "?"  # a resource name discovery can't read (computed); still a resour
 
 
 class _Test:
-    __slots__ = ("name", "lineno", "node", "resources")
+    __slots__ = ("name", "lineno", "node", "resources", "unknown")
 
-    def __init__(self, name, lineno, node, resources):
+    def __init__(self, name, lineno, node, resources, unknown=()):
         # The ast node is kept so argument names are read only when a resource is in play.
         self.name, self.lineno, self.node, self.resources = name, lineno, node, resources
+        self.unknown = unknown  # decorators that may be a shared mark defined elsewhere (see marks.py)
 
 
 class _FileInfo:
@@ -140,13 +141,14 @@ class _FileInfo:
     follow which fixtures a test reaches without importing anything.
     """
 
-    __slots__ = ("tests", "has_module_fixture", "fixtures", "has_resource")
+    __slots__ = ("tests", "has_module_fixture", "fixtures", "has_resource", "tree")
 
-    def __init__(self, tests, has_module_fixture=False, fixtures=None):
+    def __init__(self, tests, has_module_fixture=False, fixtures=None, tree=None):
         self.tests = tests
         self.has_module_fixture = has_module_fixture
         self.fixtures = fixtures or {}
         self.has_resource = any(t.resources for t in tests) or any(r for _, r in self.fixtures.values())
+        self.tree = tree if any(t.unknown for t in tests) else None  # only to look those up
 
 
 def _scan(path: str) -> _FileInfo:
@@ -165,6 +167,7 @@ def _scan(path: str) -> _FileInfo:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         test_resources: tuple[str, ...] = ()
+        unknown = []
         for d in node.decorator_list:
             name = _call_name(d)
             if name == "fixture":
@@ -173,10 +176,19 @@ def _scan(path: str) -> _FileInfo:
                 args = tuple(a for a in _argnames(node) if a not in own)
                 fixtures[_fixture_name(d, node.name)] = (args, _fixture_resources(d))
             elif name == "resource" and isinstance(d, ast.Call):
-                test_resources += tuple(_constant_names(a) for a in d.args) or (UNKNOWN,)
+                test_resources += _resource_mark(d)
+            elif not isinstance(d, ast.Call):
+                unknown.append(d)
         if node.name.startswith("test"):
-            tests.append(_Test(node.name, node.lineno, node, test_resources))
-    return _FileInfo(tests, has_module_fixture, fixtures)
+            tests.append(_Test(node.name, node.lineno, node, test_resources, unknown))
+    return _FileInfo(tests, has_module_fixture, fixtures, tree)
+
+
+def _resource_mark(expr: ast.expr) -> tuple[str, ...]:
+    """The names in ``ok.resource("a", "b")``; () for any other expression."""
+    if isinstance(expr, ast.Call) and _call_name(expr) == "resource":
+        return tuple(_constant_names(a) for a in expr.args) or (UNKNOWN,)
+    return ()
 
 
 def _param_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
@@ -310,6 +322,7 @@ def iter_batches(
     """
     root = os.path.abspath(root or os.getcwd())
     by_dir: dict[str, tuple[bool, dict, bool]] = {}
+    marks = None
 
     def conftest_info(directory: str) -> tuple[bool, dict, bool]:
         """(any module fixture, fixtures by name with the closest conftest winning, any resource)."""
@@ -339,6 +352,15 @@ def iter_batches(
             tests = [t for t in tests if keyword in f"{rel}::{t.name}"]
         if not tests:
             continue
+        if info.tree is not None:
+            if marks is None:
+                from ok.marks import Marks
+
+                marks = Marks(root, _resource_mark)
+            for t in tests:
+                for d in t.unknown:
+                    t.resources += marks.names(d, path, info.tree)
+                info.has_resource = info.has_resource or bool(t.resources)
         module_in_conftest, conftest_fixtures, resource_in_conftest = conftest_info(os.path.dirname(path))
         uses = set()
         if info.has_resource or resource_in_conftest:
