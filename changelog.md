@@ -47,7 +47,7 @@ TEMPLATE_END
 
 -->
 
-## [Unreleased]
+## [0.3.2] 29-Dec-2026
 
 ### Added
 
