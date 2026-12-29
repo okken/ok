@@ -185,7 +185,14 @@ def _pytest_ids(directory, *args):
 
 
 def _ok_ids(out):
-    return [line.split(" (")[0] for line in out.splitlines() if "::" in line]
+    """Ids from ok's listing, with / in the file part as pytest writes it (ok writes \\ on Windows)."""
+    ids = [line.split(" (")[0] for line in out.splitlines() if "::" in line]
+    return [_slashes(i) for i in ids]
+
+
+def _slashes(nodeid):
+    path, sep, rest = nodeid.partition("::")
+    return path.replace("\\", "/") + sep + rest
 
 
 def test_collect_only_lists_what_pytest_collects(tmp_path):
@@ -195,7 +202,7 @@ def test_collect_only_lists_what_pytest_collects(tmp_path):
     assert code == 0, out
     assert _ok_ids(out) == _pytest_ids(tmp_path), out
     assert "45 tests collected, 1 skipped" in out  # the importorskip file, counted once as pytest does
-    assert "tests/test_features.py::test_xfail (xfail: known)" in out
+    assert "tests/test_features.py::test_xfail (xfail: known)" in out.replace("\\", "/")
     # Nothing ran: no fixture was set up and no test was called.
     code, again = run_ok(tmp_path, "--pytest-compat", "--collect-only")  # from the listing cache
     assert again.splitlines()[:-1] == out.splitlines()[:-1], again
@@ -206,7 +213,7 @@ def test_collect_only_lists_what_a_run_runs(tmp_path):
     suite(tmp_path)
     code, listed = run_ok(tmp_path, "--pytest-compat", "--co")
     code, ran = run_ok(tmp_path, "--pytest-compat", "-n0", "-v")
-    ran_ids = [line.split(" ")[0] for line in ran.splitlines()
+    ran_ids = [_slashes(line.split(" ")[0]) for line in ran.splitlines()
                if "::" in line and not line.startswith("_") and "test_modskip" not in line]
     assert _ok_ids(listed) == ran_ids, ran
 
@@ -255,7 +262,7 @@ def test_collect_only_ids_match_pytest(tmp_path):
     assert code == 0, out
     assert _ok_ids(out) == _pytest_ids(tmp_path, "test_ids.py"), out
     code, out = run_ok(tmp_path, "--pytest-compat", "--co", "--json", "-k", "TestK")
-    lines = {e["id"]: e["line"] for e in map(json.loads, out.splitlines()) if e["event"] == "collected"}
+    lines = {_slashes(e["id"]): e["line"] for e in map(json.loads, out.splitlines()) if e["event"] == "collected"}
     assert lines == {"test_ids.py::TestK::test_m[7]": 20, "test_ids.py::TestK::test_x[7]": 24}, out  # the defs
     code, out = run_ok(tmp_path, "--pytest-compat", "--co", "-k", "TestK")
     assert code == 0, out  # as in a run, -k leaves out test_bad.py, which fails to import
@@ -278,7 +285,7 @@ def test_collect_only_json(tmp_path):
         cwd=tmp_path, capture_output=True, text=True, timeout=60, env=clean_env(),
     )
     events = [json.loads(line) for line in proc.stdout.splitlines()]
-    tests = {e["id"]: e for e in events if e["event"] == "collected"}
+    tests = {_slashes(e["id"]): e for e in events if e["event"] == "collected"}
     assert len(tests) == 45, proc.stdout + proc.stderr
     xf = tests["tests/test_features.py::test_xfail"]
     assert xf["xfail"] == "known" and xf["path"] == "tests/test_features.py" and xf["case"] is None
