@@ -24,6 +24,14 @@ ok = "ok.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+# macOS is not tested on GitHub for now: jobs wait 15 minutes or more for a
+# macOS runner and get cancelled. Run tox on a Mac instead.
+# To turn it back on when GitHub's macOS runners settle down, uncomment the
+# two `include` lines in .github/workflows/tests.yml (one line per Python
+# version), and update "Development" in the README. That runs macOS
+# on pull requests too. For the earlier setup, macOS only on main and weekly:
+# git show 3b00b22:.github/workflows/tests.yml
+
 [tool.coverage.run]
 source_pkgs = ["ok"]
 branch = true

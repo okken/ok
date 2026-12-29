@@ -647,8 +647,8 @@ $ uvx --with tox-uv tox -e coverage  # coverage report, plus htmlcov/index.html
 ```
 
 Versions that aren't installed are skipped. The `tests` GitHub workflow runs
-the same tox environments: all of them on Linux, 3.11, 3.15 and 3.15t on
-Windows, and only 3.15t on macOS (run tox on a Mac for the rest).
+the same tox environments: all of them on Linux, and 3.11, 3.15 and 3.15t on
+Windows. macOS is off there for now, so run tox on a Mac.
 
 ### Speed checks
 

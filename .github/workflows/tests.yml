@@ -2,15 +2,11 @@ name: tests
 
 # ok's own tests, through the same tox envs as `tox` runs locally: every
 # supported Python on Linux, plus the free-threaded 3.14t and 3.15t; the
-# oldest, newest and newest free-threaded on Windows. macOS runs only 3.15t,
-# and not on pull requests: only on pushes to main, weekly, and by hand.
-# GitHub's macOS runners queue for a long time, and development happens on a
-# Mac, where tox covers every version. Add macOS back to pull requests, and
-# the other versions, when development slows down.
-# macOS shares the fork-based workers with Linux but differs underneath
-# (kqueue, /var being a symlink to /private/var). Windows has its own workers
+# oldest, newest and newest free-threaded on Windows, which has its own workers
 # (multiprocessing with spawn). Changes to docs alone (Markdown, docs/,
 # LICENSE) skip it.
+#
+# macOS is off for now; the note in pyproject.toml says how to turn it back on.
 
 on:
   push:
@@ -24,8 +20,6 @@ on:
       - "**.md"
       - "docs/**"
       - LICENSE
-  schedule:
-    - cron: "17 6 * * 1"  # Mondays, for macOS, which pull requests skip
   workflow_dispatch:
 
 permissions:
@@ -46,20 +40,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS only off pull requests (see the top).
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: [ubuntu-latest, windows-latest]
         python: ["3.11", "3.12", "3.13", "3.14", "3.15", "3.14t", "3.15t"]
         exclude:
-          - {os: macos-latest, python: "3.11"}
-          - {os: macos-latest, python: "3.12"}
-          - {os: macos-latest, python: "3.13"}
-          - {os: macos-latest, python: "3.14"}
-          - {os: macos-latest, python: "3.14t"}
-          - {os: macos-latest, python: "3.15"}
           - {os: windows-latest, python: "3.12"}
           - {os: windows-latest, python: "3.13"}
           - {os: windows-latest, python: "3.14"}
           - {os: windows-latest, python: "3.14t"}
+        # include:
+        #   - {os: macos-latest, python: "3.15t"}
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2  # setup-uv has no major-version tags (since v8)
