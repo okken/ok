@@ -1682,13 +1682,16 @@ def _def_line(func) -> int | None:
 
 
 def compat_paths(paths: list[str], root: str) -> list[str]:
-    """``ok --pytest-compat`` with no paths runs the ini file's ``testpaths``, like pytest."""
-    if paths != ["."]:
+    """``ok --pytest-compat`` with no paths runs the ini file's ``testpaths``, like pytest.
+
+    Empty when there are none of either, which leaves it to ok's own default.
+    """
+    if paths:
         return paths
     ini_root, _, ini = find_ini(root)
     testpaths = [os.path.join(ini_root, p) for p in _ini_list(ini.get("testpaths"))]
     testpaths = [p for p in testpaths if os.path.exists(p)]
-    return [os.path.relpath(p, root) for p in testpaths] or paths
+    return [os.path.relpath(p, root) for p in testpaths]
 
 
 def _scan(path: str, func_prefixes, class_prefixes) -> tuple[list[tuple[str, int, bool]], bool]:

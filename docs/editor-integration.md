@@ -166,7 +166,8 @@ below it.
 #### Listing a pytest suite: `ok --pytest-compat --collect-only --json`
 
 With `--pytest-compat`, ok lists what `ok --pytest-compat` would run, found
-the way that mode finds it: the ini file's `testpaths` and `python_files`,
+the way that mode finds it: the ini file's `testpaths` (when no path is
+given) and `python_files`,
 `Test*` classes, fixture params and `pytest.mark.parametrize`, with the
 same ids pytest gives (ok builds them with pytest's own code). The events
 are the same, with these differences:

@@ -500,13 +500,18 @@ options it doesn't have.
 ## Running
 
 ```
-$ ok                    # everything under ., CPU-count workers
+$ ok                    # everything under tests/, CPU-count workers
+$ ok .                  # everything under the current directory
 $ ok tests -n 0         # in this process, in file order
 $ ok -k login -x -v     # filter by id, stop at first failure, one line per test
 $ ok "tests/test_db.py::test_save[sqlite-1]"   # run one test case by its id
 $ ok --collect-only     # list every test and case, without running them
 $ ok --co --no-startup  # list them without running @ok.startup functions
 ```
+
+With no path, ok runs the `tests` directory if the current directory has one,
+and everything under the current directory if not. Tests kept elsewhere, say
+next to the code, need `ok .` when there is also a `tests` directory.
 
 `ok --json` (with or without `--collect-only`) writes a stream of JSON lines
 for editors and other tools instead; see
@@ -519,7 +524,7 @@ listed with the reason, and don't make the run fail.
 ## Running an existing pytest suite
 
 ```
-$ ok --pytest-compat              # runs the ini file's testpaths
+$ ok --pytest-compat              # the ini file's testpaths, else tests/, else .
 $ ok --pytest-compat tests -n 4
 $ ok --pytest-compat --collect-only   # list the tests and cases, with pytest's ids
 ```

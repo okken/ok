@@ -310,3 +310,22 @@ def test_collect_only_keeps_ok_and_compat_listings_apart(tmp_path):
         assert _ok_ids(out) == ["test_a.py::TestA::test_m", "test_a.py::test_p[1]", "test_a.py::test_p[2]"], out
         code, out = run_ok(tmp_path, "--co")  # ok's own mode has no classes or pytest marks
         assert _ok_ids(out) == ["test_a.py::test_p"], out
+
+
+@ok.parametrize("ini, args, expected", [
+    ok.param("", [], ["tests/test_a.py::test_it"], id="tests directory without testpaths"),
+    ok.param('testpaths = ["checks"]', [], ["checks/test_b.py::test_it"], id="testpaths wins"),
+    ok.param('testpaths = ["checks"]', ["."],
+             ["checks/test_b.py::test_it", "tests/test_a.py::test_it"], id="dot overrides testpaths"),
+])
+def test_default_paths(tmp_path, ini, args, expected):
+    needs("pytest")
+    body = "def test_it(): pass\n"
+    write(tmp_path, {
+        "pyproject.toml": f"[tool.pytest.ini_options]\n{ini}\n",
+        "tests/test_a.py": body,
+        "checks/test_b.py": body,
+    })
+    code, out = run_ok(tmp_path, "--pytest-compat", "--collect-only", *args)
+    assert code == 0, out
+    assert sorted(line for line in out.splitlines() if "::" in line) == expected

@@ -59,6 +59,14 @@ TEMPLATE_END
 - The `finish` event of `--collect-only --json` has `skipped`: files skipped
   at module level (`--pytest-compat` only)
 
+### Changed
+
+- With no path, `ok` runs the `tests` directory if there is one, instead of
+  everything under the current directory. `ok .` still runs everything
+- `ok --pytest-compat` with no path still uses the ini file's `testpaths`
+  first. An explicit `ok --pytest-compat .` now runs everything; it used to
+  run `testpaths`
+
 ## [0.3.1] - 29-Dec-2026
 
 

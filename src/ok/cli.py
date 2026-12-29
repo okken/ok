@@ -34,8 +34,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument(
         "paths",
         nargs="*",
-        default=["."],
-        help="files or directories to search, or test ids like tests/test_x.py::test_y[case] (default: .)",
+        help="files or directories to search, or test ids like tests/test_x.py::test_y[case] "
+        "(default: tests if there is such a directory, else .)",
     )
     p.add_argument(
         "-n",
@@ -108,6 +108,8 @@ def main(argv: list[str] | None = None) -> int:
         from ok.compat import compat_paths
 
         paths = compat_paths(paths, os.getcwd())
+    if not paths:
+        paths = ["tests"] if os.path.isdir("tests") else ["."]
     for path in paths:
         if not os.path.exists(path):
             print(f"ok: no such file or directory: {path}", file=sys.stderr)
