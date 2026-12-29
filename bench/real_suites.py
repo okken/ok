@@ -6,7 +6,7 @@ then times both, and records what was run: the project's commit and
 version, ok's version and commit, pytest's version, the machine and the
 date.
 
-    python bench/real_suites.py run                    # all four suites
+    python bench/real_suites.py run                    # all the suites
     python bench/real_suites.py run --suite flask      # just one (repeatable)
     python bench/real_suites.py run --write            # ...and update the docs
     python bench/real_suites.py write                  # docs from the saved results
@@ -116,6 +116,16 @@ SUITES = {
         "xdist": False,
         "xdist_why": "ids differ per worker",
     },
+    "cards": {
+        "title": "Cards",
+        "url": "https://github.com/okken/cards",
+        "commit": "6b483d06468c936f4190e524174fa50997f07256",
+        "packages": ["cards"],
+        "install": ["-e", ".[test]"],
+        "tests": "tests",
+        "parallel": True,
+        "xdist": True,
+    },
 }
 
 MODES = ["pytest", "pytest -n 4", "ok -n 0", "ok -n 4"]
@@ -214,6 +224,11 @@ def run_env() -> dict:
     env["NO_COLOR"] = "1"
     env.pop("PYTEST_ADDOPTS", None)
     env.pop("FORCE_COLOR", None)
+    # Without .pyc files and ok's listing cache, the timings would be of something else.
+    env.pop("PYTHONDONTWRITEBYTECODE", None)
+    # Cards' own settings would point its tests at the developer's real cards.
+    for name in [n for n in env if n.startswith("CARDS_")]:
+        del env[name]
     return env
 
 
@@ -440,6 +455,7 @@ NO_LISTING_CACHE = {"ok --collect-only"}  # timed with ok's listing cache cleare
 LISTING_MODES = ["pytest --collect-only", "ok --collect-only", "ok --collect-only, cached"]
 
 FIRST = re.compile(r"first result after (\d+)ms")
+COLOR = re.compile(r"\x1b\[[0-9;]*m")  # for suites whose settings force color, like Cards'
 SUMMARY = re.compile(r"\d+ (passed|failed|skipped|xfailed|error|errors|tests? collected)")
 
 
@@ -459,6 +475,7 @@ def timings(name: str, spec: dict, path: str, venv: str, rounds: int, warmup: in
             except subprocess.TimeoutExpired:
                 text = "timed out"
             wall = time.perf_counter() - start
+            text = COLOR.sub("", text)
             lines = [ln.strip(" =") for ln in text.splitlines() if SUMMARY.search(ln)]
             summary = lines[-1] if lines else (text.strip().splitlines() or ["?"])[-1]
             what = "warm-up" if r < warmup else f"round {r - warmup + 1}"
@@ -496,12 +513,10 @@ def versions(venv: str, packages: list[str]) -> dict[str, str]:
 
 
 def ok_info() -> dict:
-    sys.path.insert(0, os.path.join(REPO, "src"))
-    try:
-        import ok
-    finally:
-        sys.path.pop(0)
-    info = {"version": ok.__version__, "commit": None, "dirty": None}
+    # From pyproject.toml: the Python running this script needn't have ok installed.
+    with open(os.path.join(REPO, "pyproject.toml"), encoding="utf-8") as f:
+        version = re.search(r'^version = "([^"]+)"', f.read(), re.M).group(1)
+    info = {"version": version, "commit": None, "dirty": None}
     git = sh(["git", "rev-parse", "HEAD"], cwd=REPO, check=False)
     if git.returncode == 0:
         info["commit"] = git.stdout.strip()

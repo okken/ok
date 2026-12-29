@@ -575,21 +575,21 @@ mark set by a hook, inside `pytest.param` or on a base class isn't seen. pytest 
 > `--collect-only`: the list may not match pytest's exactly. Compare against
 > a pytest run before relying on either.
 
-Checked on four projects' suites, at specific commits with their full test
+Checked on five projects' suites, at specific commits with their full test
 dependencies installed; each test gets the same outcome as under pytest
 unless the table says otherwise. Other versions or setups may differ. `python bench/real_suites.py run --write`
 reruns them and rewrites this table:
 
 <!-- real-suites:table:start -->
-4-core Linux, Python 3.13, December 23 2026 (before `bench/real_suites.py`
-existed). Details and how to rerun: [ok vs pytest on real projects' suites](docs/real-suites.md).
+8-core Darwin, Python 3.15.3, December 29 2026; median of 3 to 9 runs. Details and how to rerun: [ok vs pytest on real projects' suites](docs/real-suites.md).
 
 | suite | tests | same outcome | pytest | pytest -n 4 | ok -n 0 | ok -n 4 |
 |---|---|---|---|---|---|---|
-| Flask | 494 | 494 | 1.6s | 1.4s | 1.2s | 0.5s |
-| httpx | 1,418 | 1,418 | 7.3s | can't (fixed port) | 5.3s | can't (fixed port) |
-| FastAPI | 5,261 | 5,261 | 94s | 34s | 81s | 22s |
-| Pydantic | 17,844 | 17,844 | 87s | can't (ids differ per worker) | 59s | 22s |
+| Flask | 494 | 494 | 0.93s | 1.1s | 0.63s | 0.35s |
+| httpx | 1,418 | 1,418 | 3.7s | can't (fixed port) | 2.4s | can't (fixed port) |
+| FastAPI | 5,255 | 5,255 | 63s | 30s | 55s | 18s |
+| Pydantic | 17,888 | 17,888 | 55s | can't (ids differ per worker) | 39s | 15s |
+| Cards | 478 | 478 | 4.4s | 2.5s | 3.8s | 1.6s |
 <!-- real-suites:table:end -->
 
 ## How it works

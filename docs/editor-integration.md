@@ -158,7 +158,7 @@ Pydantic's suite is pytest style. Its row was measured on December 25,
 before `--collect-only` took `--pytest-compat`, with a script that lists it
 the same way through this cache; pytest took 7.0 s to list it on the same
 machine. `bench/real_suites.py` now times `ok --pytest-compat
---collect-only` itself, with and without the cache, on four projects' suites
+--collect-only` itself, with and without the cache, on five projects' suites
 (see [ok vs pytest on real projects' suites](real-suites.md)). Changing a
 `conftest.py` or a module of the package under test relists everything
 below it.
