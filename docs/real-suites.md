@@ -162,4 +162,4 @@ counts.
 **What compat mode doesn't do.** conftest hooks other than
 `pytest_addoption` and `pytest_make_parametrize_id`, unittest classes and
 doctests. See [Running an existing pytest
-suite](../README.md#running-an-existing-pytest-suite).
+suite](pytest-compat.md).

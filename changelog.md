@@ -49,6 +49,11 @@ TEMPLATE_END
 
 ## [Unreleased]
 
+### Changed
+
+- The README is shorter, and the documentation is now in `docs/`, with new pages
+  for getting started, writing tests, built-in fixtures and the command line
+
 ### Fixed
 
 - A test that called `sys.exit()` on a worker was lost, along with the tests
