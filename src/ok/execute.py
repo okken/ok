@@ -451,6 +451,11 @@ def _fixture_layers(func, argnames: list[str], available: dict[str, FixtureDef])
 
     def add_layers(fdef: FixtureDef) -> None:
         layered.add(fdef.name)
+        if fdef.is_async:
+            raise FixtureError(
+                f"fixture {fdef.name!r} ({fdef.origin}) is async, which ok doesn't support yet; "
+                "make it a plain function, or do the async part in the test"
+            )
         if fdef.bad_params:
             raise FixtureError(
                 f"fixture {fdef.name!r} ({fdef.origin}) is parametrized on "

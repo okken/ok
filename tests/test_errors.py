@@ -303,3 +303,51 @@ def test_deselected_lambda_shows_its_source(tmp_path):
     code, out = run_ok(tmp_path, "-n0", "-v")
     assert code == 0, out
     assert "false: lambda n: n in (2, 3)" in out
+
+
+@ok.parametrize("args", [["-n0"], ["-n2"], ["--collect-only"]], ids=["n0", "n2", "listing"])
+@ok.parametrize("body", ["return 1", "yield 1"], ids=["return", "yield"])
+def test_async_fixture_is_an_error(tmp_path, body, args):
+    write(tmp_path, {"test_a.py": f"""
+        import ok
+
+        @ok.fixture
+        async def conn():
+            {body}
+
+        @ok.fixture
+        def user(conn):
+            return conn
+
+        def test_through_another_fixture(user):
+            pass
+
+        def test_other():
+            pass
+    """})
+    code, out = run_ok(tmp_path, *args)
+    assert code == 1, out
+    assert "[setup] fixture 'conn' (" in out, out
+    assert "is async, which ok doesn't support yet" in out, out
+    assert "never awaited" not in out, out
+    counted = "1 test collected, 1 error" if "--collect-only" in args else "1 error, 1 passed"
+    assert counted in out, out
+
+
+def test_async_fixture_behind_a_signature_is_an_error(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import inspect
+        import ok
+
+        async def conn():
+            return 1
+
+        conn.__signature__ = inspect.Signature()
+        conn = ok.fixture(conn)
+
+        def test_it(conn):
+            pass
+    """})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 1, out
+    assert "is async, which ok doesn't support yet" in out, out

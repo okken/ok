@@ -857,3 +857,28 @@ def test_thousands_of_cases_by_id(tmp_path):
     code, out = run_ok(tmp_path, "-n2", "@ids.txt")
     assert code == 1, out[-500:]
     assert "1000 errors, 2000 passed" in out, out[-500:]
+
+
+KEYWORD_SUITE = {"test_a.py": """
+    import ok
+
+    @ok.parametrize("name", ["sqlite", "postgres"])
+    def test_db(name): pass
+"""}
+
+
+@ok.parametrize("args", [["-n0"], ["-n2"], ["--collect-only"]], ids=["n0", "n2", "listing"])
+def test_keyword_that_matches_nothing_says_what_it_looks_at(tmp_path, args):
+    write(tmp_path, KEYWORD_SUITE)
+    code, out = run_ok(tmp_path, "-k", "sqlite", *args)
+    assert code == 5, out
+    assert "-k 'sqlite' matched no tests" in out, out
+    assert "case ids are not searched" in out, out
+
+
+@ok.parametrize("args", [["-n0"], ["--collect-only"]], ids=["run", "listing"])
+def test_keyword_that_matches_has_no_hint(tmp_path, args):
+    write(tmp_path, KEYWORD_SUITE)
+    code, out = run_ok(tmp_path, "-k", "db", *args)
+    assert code == 0, out
+    assert "matched no tests" not in out, out

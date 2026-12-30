@@ -16,6 +16,14 @@ COLORS = {PASSED: "32", FAILED: "31", ERROR: "31", SKIPPED: "33", XFAILED: "33",
 NOTED = (SKIPPED, XFAILED, XPASSED, DESELECTED)  # outcomes shown with their reason under -v
 
 
+def no_match_hint(keyword: str) -> str:
+    """What to say when ``-k`` left nothing to run or list."""
+    return (
+        f"-k {keyword!r} matched no tests. It looks for that text in file paths and function names; "
+        "case matters, and parametrized case ids are not searched."
+    )
+
+
 class Reporter:
     def __init__(self, verbose: bool = False):
         self.verbose = verbose
@@ -25,6 +33,7 @@ class Reporter:
         self.skips: list[dict] = []
         self.deselected: list[dict] = []  # kept only when tests were asked for by id
         self.show_deselected = False
+        self.keyword: str | None = None
         self._column = 0
 
     def _c(self, text: str, outcome: str) -> str:
@@ -37,6 +46,7 @@ class Reporter:
     def start(self, opts) -> None:
         # Someone who asked for a test by id should see why it didn't run, not just a count.
         self.show_deselected = bool(getattr(opts, "select", None)) and not self.verbose
+        self.keyword = getattr(opts, "keyword", None)
         how = f"{opts.workers} workers" if opts.workers > 0 else "in process"
         self.write(f"ok: running tests in {' '.join(opts.paths)} ({how})\n")
 
@@ -89,3 +99,5 @@ class Reporter:
         if summary.interrupted:
             line = "interrupted: " + line
         self.write("\n" + line + "\n")
+        if self.keyword and not (summary.total or summary.session_errors or summary.interrupted):
+            self.write(no_match_hint(self.keyword) + "\n")
