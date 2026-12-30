@@ -39,6 +39,11 @@ parallel = true
 # Workers are forked or spawned and leave with os._exit, and some tests run
 # ok in a subprocess: these patches let coverage measure all of them.
 patch = ["subprocess", "_exit"]
+# So data measured on one machine (a CI runner, say) can be combined on another.
+relative_files = true
+
+[tool.coverage.paths]
+source = ["src/ok", "*/src/ok", "*\\src\\ok"]
 
 [tool.coverage.report]
 show_missing = true

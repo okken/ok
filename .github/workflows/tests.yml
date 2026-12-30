@@ -61,3 +61,53 @@ jobs:
         env:
           PY: ${{ matrix.python }}
         run: tox -e "py${PY//./}" --skip-missing-interpreters false
+
+  # Coverage from both OSes, on the oldest and newest Python, combined into one
+  # report: some paths (Windows' workers, say) only run on one of them.
+  coverage:
+    name: coverage / ${{ matrix.os }} / py${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.15"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install tox
+        run: uv tool install tox --with tox-uv
+      - name: Run tests under coverage
+        run: tox -e coverage-run
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-${{ matrix.os }}-${{ matrix.python }}
+          path: .coverage.*
+          include-hidden-files: true
+          if-no-files-found: error
+
+  coverage-report:
+    name: combined coverage
+    needs: coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+      - name: Install tox
+        run: uv tool install tox --with tox-uv
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-*
+          merge-multiple: true
+      - name: Combine and report
+        run: tox -e coverage-report
+      - name: Add the report to the job summary
+        run: .tox/coverage-report/bin/coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
