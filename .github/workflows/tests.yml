@@ -130,6 +130,26 @@ jobs:
             coverage.md
             coverage.json
 
+  # Its own job, so the comment is still posted when coverage is too low. A
+  # total under 100 is never rounded up to 100.
+  coverage-check:
+    name: coverage is 100%
+    needs: coverage-report
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: report
+      - name: Fail below 100%
+        run: |
+          cat coverage.md
+          total=$(jq -r .message coverage.json)
+          if [[ "$total" != "100%" ]]; then
+            echo "::error::Coverage is $total, not 100%. The missing lines are in the table above, the run summary and the pull request comment."
+            exit 1
+          fi
+
   # These two can write to the repo, so they check out and run none of its code.
   coverage-comment:
     name: coverage comment

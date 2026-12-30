@@ -693,7 +693,10 @@ Some code only runs on one OS or Python version. To combine them, run
 `tox -e coverage-run` on each, put all the `.coverage.*` files in one checkout
 and run `tox -e coverage-report`. The `tests` workflow does this for Linux and
 Windows and puts the combined report in the run's summary and in a comment on
-the pull request. Runs on `main` update the coverage badge above.
+the pull request. It fails if the combined total is below 100%, so cover new
+lines with a test, or mark one that can't be tested with `# pragma: no cover`
+and the reason. A run on one machine shows less than 100%, as it can't reach
+the other OS's lines. Runs on `main` update the coverage badge above.
 
 Versions that aren't installed are skipped. The `tests` GitHub workflow runs
 the same tox environments: all of them on Linux, and 3.11, 3.15 and 3.15t on
