@@ -33,6 +33,18 @@ Versions that aren't installed are skipped. The `tests` GitHub workflow runs
 the same tox environments: all of them on Linux, and 3.11, 3.15 and 3.15t on
 Windows. macOS is off there for now, so run tox on a Mac.
 
+## Documentation
+
+The pages in `docs/` are published at [pythontest.com/ok](https://pythontest.com/ok/)
+when a change to them reaches `main`. People read them on GitHub too, so use
+Markdown that works in both places, and indent anything nested in a list by
+four spaces. A new page also needs a line in `nav` in `zensical.toml`.
+
+```
+$ uvx --with tox-uv tox -e docs            # build into site/, failing on broken links
+$ uvx --with tox-uv tox -e docs -- serve   # show it at http://localhost:8000
+```
+
 ## Speed checks
 
 `bench/bench.py` builds sample suites in a temporary directory and times ok

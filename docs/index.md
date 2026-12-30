@@ -28,4 +28,4 @@ details may still change.
 * [How it works](how-it-works.md): discovery, workers and scheduling
 * [Driving ok from an editor](editor-integration.md): the `--json` output
 * [ok vs pytest on real projects' suites](real-suites.md): how those timings are made
-* [Contributing](../CONTRIBUTING.md): running ok's own tests and speed checks
+* [Contributing](https://github.com/okken/ok/blob/main/CONTRIBUTING.md): running ok's own tests and speed checks

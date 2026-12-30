@@ -18,6 +18,11 @@ classifiers = [
     "Topic :: Software Development :: Testing",
 ]
 
+[project.urls]
+Documentation = "https://pythontest.com/ok/"
+Source = "https://github.com/okken/ok"
+Changelog = "https://github.com/okken/ok/blob/main/changelog.md"
+
 [project.scripts]
 ok = "ok.cli:main"
 

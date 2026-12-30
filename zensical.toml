@@ -1,0 +1,80 @@
+# The documentation site, built from docs/ with Zensical (https://zensical.org).
+#   tox -e docs            build it into site/, failing on broken links
+#   tox -e docs -- serve   show it at http://localhost:8000, updating as you edit
+# .github/workflows/docs.yml publishes it from main.
+#
+# The pages are also read on GitHub, so keep to Markdown that works on both.
+
+[project]
+site_name = "ok"
+site_url = "https://pythontest.com/ok/"
+site_description = "A small, fast test runner for Python"
+site_author = "Brian Okken"
+repo_url = "https://github.com/okken/ok"
+repo_name = "okken/ok"
+edit_uri = "edit/main/docs/"
+
+nav = [
+  { "Home" = "index.md" },
+  { "Getting started" = "getting-started.md" },
+  { "Using ok" = [
+    { "Writing tests" = "writing-tests.md" },
+    { "Fixtures" = "fixtures.md" },
+    { "Built-in fixtures" = "built-in-fixtures.md" },
+    { "Asserts and soft checks" = "asserts.md" },
+    { "Expected failures" = "expected-failures.md" },
+    { "Shared resources" = "shared-resources.md" },
+    { "Startup checks" = "startup-checks.md" },
+    { "Command line" = "command-line.md" },
+  ] },
+  { "ok and pytest" = [
+    { "ok compared to pytest" = "ok-vs-pytest.md" },
+    { "Running a pytest suite" = "pytest-compat.md" },
+    { "Performance" = "performance.md" },
+  ] },
+  { "Under the hood" = [
+    { "How it works" = "how-it-works.md" },
+    { "Editor integration" = "editor-integration.md" },
+    { "Real projects' suites" = "real-suites.md" },
+  ] },
+]
+
+[project.theme]
+language = "en"
+features = [
+  "content.action.edit",
+  "content.code.copy",
+  "navigation.footer",
+  "navigation.instant",
+  "navigation.sections",
+  "navigation.top",
+  "navigation.tracking",
+  "search.highlight",
+]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme)"
+toggle.icon = "lucide/sun-moon"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to system preference"
+
+[project.markdown_extensions]
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.superfences = {}
+tables = {}
+
+# Heading links work the same here as on GitHub.
+[project.markdown_extensions.toc]
+permalink = true
+slugify = { object = "pymdownx.slugs.slugify", kwds = { case = "lower" } }

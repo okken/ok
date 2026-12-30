@@ -52,7 +52,8 @@ TEMPLATE_END
 ### Changed
 
 - The README is shorter, and the documentation is now in `docs/`, with new pages
-  for getting started, writing tests, built-in fixtures and the command line
+  for getting started, writing tests, built-in fixtures and the command line.
+  It is also a website: https://pythontest.com/ok/
 
 ### Fixed
 

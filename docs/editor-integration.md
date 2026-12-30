@@ -46,9 +46,9 @@ $ ok "tests/test_users.py::test_save[sqlite-100]" tests/test_users.py::test_logi
 * For long lists, write one argument per line to a file and pass `@FILE`
   (command lines on Windows top out around 32,000 characters):
 
-  ```
-  $ ok --json @/tmp/ok-ids.txt
-  ```
+    ```
+    $ ok --json @/tmp/ok-ids.txt
+    ```
 
 Ids don't work with `--pytest-compat` yet; ok stops with exit code 4.
 `--collect-only` and `--json` do work there (see [Listing a pytest
