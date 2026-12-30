@@ -50,6 +50,7 @@ from ok.execute import (
     no_such_test,
 )
 from ok.fixtures import FixtureError
+from ok.report import no_match_hint
 
 
 class Collection:
@@ -261,9 +262,10 @@ class TextCollectReporter:
     def __init__(self, stream=None):
         self.out = stream or sys.stdout
         self.errors: list[dict] = []
+        self.keyword: str | None = None
 
     def collect_start(self, opts) -> None:
-        pass
+        self.keyword = opts.keyword
 
     def collected(self, r: dict) -> None:
         note = ""
@@ -289,4 +291,6 @@ class TextCollectReporter:
         if c.errors:
             line += f", {c.errors} error{'s' if c.errors != 1 else ''}"
         self.out.write(f"\n{line} in {c.duration:.2f}s\n")
+        if self.keyword and c.exit_code == 5:
+            self.out.write(no_match_hint(self.keyword) + "\n")
         self.out.flush()

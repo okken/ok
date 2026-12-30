@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 _CO_GENERATOR = 0x20
 _CO_VARKEYWORDS = 0x08
+_CO_ASYNC = 0x80 | 0x200  # async def, with or without a yield
 
 
 def _plain(func) -> bool:
@@ -59,6 +60,14 @@ def _is_generator_function(func) -> bool:
     return inspect.isgeneratorfunction(func)
 
 
+def _is_async_function(func) -> bool:
+    if _plain(func):
+        return bool(func.__code__.co_flags & _CO_ASYNC)
+    import inspect
+
+    return inspect.iscoroutinefunction(func) or inspect.isasyncgenfunction(func)
+
+
 class FixtureError(Exception):
     """A problem with fixture definitions (unknown name, loop, bad scope)."""
 
@@ -71,6 +80,7 @@ class FixtureDef:
         self.origin = origin
         self.resources = spec.resources
         self.startup = spec.startup
+        self.is_async = _is_async_function(func)
         self.only_if = getattr(func, "__ok_only_if__", ())
         self.argnames, accepted, takes_kwargs = arg_info(func)
         # @ok.parametrize on the fixture: layers like a test's, values given by name.
