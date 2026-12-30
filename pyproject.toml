@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ok"
-version = "0.3.3.dev0"
+version = "0.3.3"
 description = "ok: a small, fast, test runner for Python"
 readme = "README.md"
 license = "MIT" 
