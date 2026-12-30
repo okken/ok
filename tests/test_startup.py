@@ -11,14 +11,23 @@ MODES = ["-n0", "-n2"]
 
 INSTRUMENT_CONFTEST = """
     import os
+    import time
     from types import SimpleNamespace
     import ok
 
     LOG = os.path.join(os.path.dirname(__file__), "log.txt")
 
     def log(line):
+        # One writer at a time: on Windows, two workers appending at once can lose a line.
+        while True:
+            try:
+                os.mkdir(LOG + ".lock")
+                break
+            except OSError:
+                time.sleep(0.001)
         with open(LOG, "a") as f:
             f.write(line + "\\n")
+        os.rmdir(LOG + ".lock")
 
     @ok.startup
     def instrument():
