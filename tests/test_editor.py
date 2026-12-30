@@ -518,12 +518,15 @@ def test_no_cache_files_with_dont_write_bytecode(tmp_path):
     assert not list(tmp_path.rglob("*.ok-list*.json"))
 
 
-def test_listing_a_file_that_exits_or_is_interrupted(tmp_path):
+def test_listing_a_file_that_exits(tmp_path):
     write(tmp_path, {"test_a.py": "import sys\nsys.exit(0)\ndef test_a(): pass\n", "test_b.py": "def test_b(): pass\n"})
     code, out = run_ok(tmp_path, "--collect-only")
     assert code == 1, out
     assert "SystemExit: 0" in out
     assert "test_b.py::test_b" in out
+
+
+def test_listing_a_file_that_is_interrupted(tmp_path):
     write(tmp_path, {"test_a.py": "raise KeyboardInterrupt\ndef test_a(): pass\n"})
     code, out = run_ok(tmp_path, "--collect-only")
     assert code != 0, out
