@@ -1,7 +1,7 @@
 name: speed
 
 # Fails a pull request when ok gets slower than the branch it targets, or
-# slower than pytest. See "Speed checks" in the README. Changes to docs
+# slower than pytest. See "Speed checks" in CONTRIBUTING.md. Changes to docs
 # alone (Markdown, docs/, LICENSE) skip it.
 
 on:

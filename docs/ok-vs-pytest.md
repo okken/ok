@@ -34,29 +34,29 @@ decision. ok is small, with no dependencies.
 **Some things pytest needs plugins for are built in:**
 
 * soft checks that let a test keep going after a failure, like pytest-check
-  ([Soft checks](../README.md#soft-checks))
+  ([Soft checks](asserts.md#soft-checks))
 * keeping tests that share a database, instrument or other stateful resource
   from running at the same time, declared on the fixture
-  ([Shared resources](../README.md#shared-resources))
+  ([Shared resources](shared-resources.md))
 * `async def` tests
 
 **Fixtures are parametrized like tests.** pytest has two APIs: the
 `parametrize` mark for tests, and `params=` plus `request.param` for
 fixtures. In ok, `@ok.parametrize` goes on either one, and a fixture gets
 its value as an argument
-([Parametrized fixtures](../README.md#parametrized-fixtures)).
+([Parametrized fixtures](fixtures.md#parametrized-fixtures)).
 
 **Asserts are plain by default.** pytest rewrites every `assert` in test
 files so a failure explains itself. ok leaves asserts alone and shows the
 test's local variables when one fails. `--assert=rewrite` turns on pytest-style
 explanations, cached in `__pycache__` so they cost something only after a
-file is edited ([Failing asserts](../README.md#failing-asserts)).
+file is edited ([Failing asserts](asserts.md#failing-asserts)).
 
 **It can run your pytest suite.** `ok --pytest-compat` runs existing pytest
 suites unchanged, well enough to check ok's results and timing against
 pytest on real projects. It needs pytest installed and uses it as a library
 for `pytest.raises`, `approx` and the like
-([Running an existing pytest suite](../README.md#running-an-existing-pytest-suite)).
+([Running an existing pytest suite](pytest-compat.md)).
 
 ## Feature by feature
 
@@ -81,7 +81,7 @@ for `pytest.raises`, `approx` and the like
 | Test classes | Yes | Not yet (understood by `--pytest-compat`) |
 | Marks and `-m` | Custom marks, select with `-m` | No marks besides `@ok.xfail`, `@ok.resource` and `@ok.only_if` |
 | Selecting by name | `-k` with `and` / `or` / `not` expressions, node ids, `@file` | `-k` matches text in the test id; test ids (`file::name[case]`) and `@file` |
-| Built-in fixtures | `tmp_path`, `monkeypatch`, `capsys`, `caplog`, `recwarn` and more | `tmp_path`, `check` |
+| Built-in fixtures | `tmp_path`, `monkeypatch`, `capsys`, `caplog`, `recwarn` and more | [`tmp_path`, `check`](built-in-fixtures.md) |
 | Output capture | File-descriptor level by default; `-s` turns it off | Python-level `stdout`/`stderr`; `-s` turns it off |
 | Configuration | `pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg` | None; options on the command line |
 | Plugins and hooks | Hundreds of hooks, large plugin ecosystem | None yet; a few chosen hooks are planned |
@@ -93,66 +93,19 @@ for `pytest.raises`, `approx` and the like
 
 ## Speed
 
-All timings are wall time, December 2026. The made-up suites were timed on a
-4-core Linux container with Python 3.13, pytest 9.2 and pytest-xdist; the
-real projects' suites further down on an 8-core M2 Mac. Nothing has been
-timed on Windows yet.
+ok starts running tests sooner, and is faster on the suites timed so far, by
+the most when tests are small. See [Performance](performance.md) for the
+timings.
 
-3,000 trivial tests (`def test_n(): pass`) in 300 files, median of 3,
-December 24 2026 (the README's table, made by `bench/bench.py table`):
+## Not done yet
 
-| | wall time |
-|---|---|
-| `ok -n 0` | 0.16s |
-| `ok -n 4` | 0.13s |
-| `pytest` | 1.40s |
-| `pytest -n 4` | 1.82s |
-
-With tests this small, starting workers costs pytest more than it saves. ok
-sends fast tests to its workers in small groups and reads their results in
-bulk, so `-n 4` is the faster of its two here; with 30,000 trivial tests it
-takes 0.57s against 0.69s for `-n 0`. A run of a single test still pays about
-10ms to start the workers.
-
-Real projects' suites, run unchanged with `ok --pytest-compat`:
-
-<!-- real-suites:table:start -->
-8-core Darwin, Python 3.15.3, December 29 2026; median of 3 to 9 runs. Details and how to rerun: [ok vs pytest on real projects' suites](real-suites.md).
-
-| suite | tests | same outcome | pytest | pytest -n 4 | ok -n 0 | ok -n 4 |
-|---|---|---|---|---|---|---|
-| Flask | 494 | 494 | 0.93s | 1.1s | 0.63s | 0.35s |
-| httpx | 1,418 | 1,418 | 3.7s | can't (fixed port) | 2.4s | can't (fixed port) |
-| FastAPI | 5,255 | 5,255 | 63s | 30s | 55s | 18s |
-| Pydantic | 17,888 | 17,888 | 55s | can't (ids differ per worker) | 39s | 15s |
-| Cards | 478 | 478 | 4.4s | 2.5s | 3.8s | 1.6s |
-<!-- real-suites:table:end -->
-
-On these suites most of the time is the tests themselves, so the gap is
-smaller than on trivial tests. ok's first result comes well before
-`pytest --collect-only` alone finishes.
-
-### Listing tests (`--collect-only`)
-
-An editor such as VS Code lists the tests again whenever it reloads them, so
-you wait for this often, not only when you run tests. These are the same
-suites on the same machine: `pytest --collect-only` against
-`ok --pytest-compat --collect-only`. ok keeps each file's listing, so when
-nothing has changed it doesn't import the files again. "First time" is with
-that cache empty (`.pyc` files are kept, as they are for pytest).
-
-<!-- real-suites:listing:start -->
-| suite | tests | pytest | ok, first time | ok, nothing changed |
-|---|---|---|---|---|
-| Flask | 494 | 0.29s | 0.22s | 0.09s |
-| httpx | 1,418 | 0.49s | 0.31s | 0.08s |
-| FastAPI | 5,255 | 3.1s | 2.0s | 0.39s |
-| Pydantic | 17,888 | 3.3s | 1.2s | 0.51s |
-| Cards | 478 | 0.29s | 0.20s | 0.08s |
-<!-- real-suites:listing:end -->
-
-See [ok vs pytest on real projects' suites](real-suites.md) for the versions
-behind each number, and how to rerun them.
+* Run-time parametrization driven by fixtures (a fixture deciding how many
+  cases a test has).
+* Test classes, custom marks.
+* Starting tests in the main process while workers spin up.
+* Tearing down a module fixture when its module is done, not when the worker
+  ends.
+* An extension mechanism, with hooks in a few chosen places only.
 
 ## When to use which
 
