@@ -18,11 +18,11 @@ from types import CoroutineType, ModuleType
 TYPE_CHECKING = False  # typing costs ~5ms to import; only type checkers need it
 
 if TYPE_CHECKING:
-    from typing import Any, Iterator
+    from typing import Any, Callable, Iterator
 
 from ok import checks
 from ok.api import Skipped
-from ok.discover import NOT_FOUND, Item
+from ok.discover import NOT_FOUND, Item, conftests_between
 from ok.fixtures import (
     BUILTINS,
     arg_info,
@@ -38,7 +38,6 @@ from ok.fixtures import (
 PASSED, FAILED, ERROR, SKIPPED = "passed", "failed", "error", "skipped"
 XFAILED, XPASSED = "xfailed", "xpassed"  # XPASSED only from --pytest-compat; ok's xfail is strict
 DESELECTED = "deselected"  # an @ok.only_if condition was false; not run, not a failure
-CONFTEST = "conftest.py"
 
 #: Modules the main process already imported (the conftest.py files with
 #: @ok.startup), by path. Forked workers inherit them; an Executor uses them
@@ -104,28 +103,23 @@ class Executor:
         self._modules[path] = module
         return module
 
-    def _conftests_for(self, path: str) -> list[str]:
-        """conftest.py files from the root (or the file's top dir) down to the file's dir."""
-        directory = os.path.dirname(path)
-        found = []
-        d = directory
-        while True:
-            candidate = os.path.join(d, CONFTEST)
-            if os.path.isfile(candidate):
-                found.append(candidate)
-            if d == self.root or os.path.dirname(d) == d or not d.startswith(self.root):
-                break
-            d = os.path.dirname(d)
-        return list(reversed(found))
-
     def _fixtures_for(self, path: str, module: ModuleType) -> dict[str, FixtureDef]:
         if path not in self._available:
             available = dict(BUILTINS)
-            for conftest in self._conftests_for(path):
+            for conftest in conftests_between(self.root, os.path.dirname(path)):
                 available.update(fixtures_in(vars(self._import(conftest)), conftest))
             available.update(fixtures_in(vars(module), path))
             self._available[path] = available
         return self._available[path]
+
+    def find_test(self, item: Item) -> tuple[Callable, dict[str, FixtureDef]]:
+        """The test function, importing its file if needed, and the fixtures it can use."""
+        module = self._import(item.path)
+        available = self._fixtures_for(item.path, module)
+        func = getattr(module, item.name)
+        if not callable(func):
+            raise TypeError(f"{item.name} is not a function")
+        return func, available
 
     # --- running --------------------------------------------------------
 
@@ -133,17 +127,10 @@ class Executor:
         """Run one item, yielding one result per parametrized case."""
         start = time.perf_counter()
         if item.lineno == NOT_FOUND:
-            yield self._result(item.nodeid, item, ERROR, start, longrepr=(
-                f"[select] {item.relpath} has no test named {item.name!r}. ok runs top-level functions "
-                "whose names start with 'test'."
-            ))
+            yield self._result(item.nodeid, item, ERROR, start, longrepr=no_such_test(item))
             return
         try:
-            module = self._import(item.path)
-            available = self._fixtures_for(item.path, module)
-            func = getattr(module, item.name)
-            if not callable(func):
-                raise TypeError(f"{item.name} is not a function")
+            func, available = self.find_test(item)
         except KeyboardInterrupt:
             raise
         except BaseException as e:  # noqa: BLE001
@@ -178,10 +165,7 @@ class Executor:
                     yield self._result(nodeid, item, dropped[0], case_start, longrepr=dropped[1])
                     continue
             if len(case_xfails) > 1:
-                yield self._result(nodeid, item, ERROR, time.perf_counter(), longrepr=(
-                    "[setup] this case gets an xfail mark from more than one ok.param "
-                    "(stacked parametrize); keep one"
-                ))
+                yield self._result(nodeid, item, ERROR, time.perf_counter(), longrepr=TWO_XFAILS)
                 continue
             xf = case_xfails[0] if case_xfails else test_xfail
             if self.on_start is not None:
@@ -271,6 +255,17 @@ def raise_if_interrupted(errors: list[BaseException]) -> None:
             raise e
 
 
+#: Reported for a case that gets xfail marks from two stacked parametrize decorators.
+TWO_XFAILS = "[setup] this case gets an xfail mark from more than one ok.param (stacked parametrize); keep one"
+
+
+def no_such_test(item: Item) -> str:
+    return (
+        f"[select] {item.relpath} has no test named {item.name!r}. ok runs top-level functions "
+        "whose names start with 'test'."
+    )
+
+
 def _no_such_case(item: Item, case_id: str, seen: list[str]) -> str:
     if seen == [""]:
         return f"[select] {item.nodeid} isn't parametrized, so it has no case [{case_id}]"
@@ -300,34 +295,42 @@ def _exc_names(raises) -> str:
     return " or ".join(t.__name__ for t in types)
 
 
-def _resources_used(func, argnames: list[str], available: dict[str, FixtureDef]) -> dict[str, str]:
-    """Resource name -> where it comes from, for a test and the fixtures it reaches."""
-    found = {r: "@ok.resource on the test" for r in getattr(func, "__ok_resources__", ())}
-    params = {n for layer in getattr(func, "__ok_params__", ()) for n in layer[0]}
-    seen: set[str] = set()
-    todo = [n for n in argnames if n not in params]
-    while todo:
-        name = todo.pop()
+def _own_params(func) -> set[str]:
+    """Names the test's own ``@ok.parametrize`` gives. Each replaces a fixture of the same name."""
+    return {name for layer in getattr(func, "__ok_params__", ()) for name in layer[0]}
+
+
+def _reached(func, argnames: list[str], available: dict[str, FixtureDef]) -> Iterator[FixtureDef]:
+    """The fixtures a test uses: those it asks for, then those they ask for, and so on."""
+    seen = _own_params(func)
+    todo = list(argnames)
+    for name in todo:  # grows as fixtures are found
         fdef = available.get(name)
         if name in seen or fdef is None:
             continue
         seen.add(name)
-        for r in fdef.resources:
-            found.setdefault(r, f"fixture {name!r} from {fdef.origin}")
+        yield fdef
         todo.extend(fdef.fixture_args)
+
+
+def _resources_used(func, argnames: list[str], available: dict[str, FixtureDef]) -> dict[str, str]:
+    """Resource name -> where it comes from, for a test and the fixtures it reaches."""
+    found = {r: "@ok.resource on the test" for r in getattr(func, "__ok_resources__", ())}
+    for fdef in _reached(func, argnames, available):
+        for r in fdef.resources:
+            found.setdefault(r, f"fixture {fdef.name!r} from {fdef.origin}")
     return found
 
 
 def _missed_resource(found: dict[str, str]) -> str:
-    lines = ["[setup] this test uses a shared resource, but ok couldn't see that before running it,"]
-    lines.append("so it was not sent to the worker that runs resource tests one at a time. It did not run.")
-    for r, where in found.items():
-        lines.append(f"    resource {r!r}: {where}")
-    lines.append(
-        "Define the fixture with @ok.fixture in the test file or a conftest.py instead of importing it,"
+    used = "\n".join(f"    resource {r!r}: {where}" for r, where in found.items())
+    return (
+        "[setup] this test uses a shared resource, but ok couldn't see that before running it,\n"
+        "so it was not sent to the worker that runs resource tests one at a time. It did not run.\n"
+        f"{used}\n"
+        "Define the fixture with @ok.fixture in the test file or a conftest.py instead of importing it,\n"
+        "or add @ok.resource(...) to the test. With -n 0 every test runs one at a time."
     )
-    lines.append("or add @ok.resource(...) to the test. With -n 0 every test runs one at a time.")
-    return "\n".join(lines)
 
 
 class _Condition:
@@ -340,59 +343,53 @@ class _Condition:
         self.owner = owner  # the fixture it is on, or None for the test's own
         self.argnames = arg_info(spec.condition)[0]
 
+    def param_values(self, given: dict[str, Any], fparams: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        """The parametrize values it can take: the test's, or those of the fixture it is on."""
+        if self.owner is None:
+            return given
+        # The test's own parametrize can give a value for the fixture's param.
+        values = {n: v for n, v in given.items() if n in self.owner.param_names}
+        return {**values, **fparams.get(self.owner.name, {})}
+
+    def reason(self) -> str:
+        """Why the test is dropped when the condition is false."""
+        reason = self.spec.reason or _describe_condition(self.spec.condition)
+        return reason if self.owner is None else f"fixture {self.owner.name}: {reason}"
+
 
 def _conditions(func, argnames: list[str], available: dict[str, FixtureDef]) -> list[_Condition]:
     """The test's own only_if conditions, then those of the fixtures it reaches."""
     found = [_Condition(c, None) for c in getattr(func, "__ok_only_if__", ())]
-    params = {n for layer in getattr(func, "__ok_params__", ()) for n in layer[0]}
-    seen: set[str] = set()
-    todo = [n for n in argnames if n not in params]
-    while todo:
-        name = todo.pop(0)
-        fdef = available.get(name)
-        if name in seen or fdef is None:
-            continue
-        seen.add(name)
+    for fdef in _reached(func, argnames, available):
         found += [_Condition(c, fdef) for c in fdef.only_if]
-        todo.extend(n for n in fdef.fixture_args if n not in params)
     return found
 
 
 def _check_conditions(conditions, given, fparams, startup) -> tuple[str, str] | None:
     """(DESELECTED, reason) for the first false condition, (ERROR, text) for a bad one, else None."""
     for cond in conditions:
-        owner = cond.owner
-        own = fparams.get(owner.name, {}) if owner is not None else {}
-        values = {}
-        for n in cond.argnames:
-            if n in own:
-                values[n] = own[n]
-            elif n in given and (owner is None or n in owner.param_names):
-                values[n] = given[n]
-            elif n in startup:
-                values[n] = startup[n]
-            else:
-                return ERROR, _bad_condition_arg(cond, n, given, own, startup)
+        known = {**startup, **cond.param_values(given, fparams)}
+        for name in cond.argnames:
+            if name not in known:
+                return ERROR, _bad_condition_arg(cond, name, known)
         try:
-            keep = cond.spec.condition(**values)
+            keep = cond.spec.condition(**{name: known[name] for name in cond.argnames})
         except KeyboardInterrupt:
             raise
         except BaseException as e:  # noqa: BLE001
-            where = f" on fixture {owner.name!r}" if owner is not None else ""
+            where = f" on fixture {cond.owner.name!r}" if cond.owner is not None else ""
             return ERROR, _format_exc(e, f"only_if{where}")
         if not keep:
-            reason = cond.spec.reason or _describe_condition(cond.spec.condition)
-            return DESELECTED, f"fixture {owner.name}: {reason}" if owner is not None else reason
+            return DESELECTED, cond.reason()
     return None
 
 
-def _bad_condition_arg(cond: _Condition, name: str, given, own, startup) -> str:
+def _bad_condition_arg(cond: _Condition, name: str, known: dict[str, Any]) -> str:
     where = f"on fixture {cond.owner.name!r}" if cond.owner is not None else "on the test"
-    names = sorted(set(own) | (set(given) if cond.owner is None else set()) | set(startup))
-    known = ", ".join(map(repr, names)) or "none"
+    names = ", ".join(map(repr, sorted(known))) or "none"
     return (
         f"[only_if] the condition {where} takes {name!r}, which is not a startup value or a "
-        f"parametrize value here (it can take: {known}). Conditions run before any fixture is set up."
+        f"parametrize value here (it can take: {names}). Conditions run before any fixture is set up."
     )
 
 
@@ -438,7 +435,7 @@ def _fixture_layers(func, argnames: list[str], available: dict[str, FixtureDef])
     replaces that fixture, and one named like a fixture's param replaces that
     fixture's list of values for this test.
     """
-    test_names = {n for layer in getattr(func, "__ok_params__", ()) for n in layer[0]}
+    test_names = _own_params(func)
     for n in test_names:
         ref = param_ref(n, available)
         if ref is not None:
@@ -450,6 +447,7 @@ def _fixture_layers(func, argnames: list[str], available: dict[str, FixtureDef])
     found: list[tuple[str, tuple]] = []
     seen: set[str] = set()
     layered: set[str] = set()
+    refs: list[tuple[str, str]] = []  # (db__dialect, db): checked once the fixtures the test uses are known
 
     def add_layers(fdef: FixtureDef) -> None:
         layered.add(fdef.name)
@@ -477,7 +475,7 @@ def _fixture_layers(func, argnames: list[str], available: dict[str, FixtureDef])
         fdef = available.get(name)
         if fdef is None:
             ref = param_ref(name, available)
-            if ref is not None:  # db__dialect: checked below, once the fixtures the test uses are known
+            if ref is not None:
                 refs.append((name, ref[0].name))
                 return
             problem = param_ref_problem(name, available)
@@ -488,7 +486,6 @@ def _fixture_layers(func, argnames: list[str], available: dict[str, FixtureDef])
             visit(arg)
         add_layers(fdef)
 
-    refs: list[tuple[str, str]] = []
     for n in argnames:
         visit(n)
     for name, owner in refs:
@@ -524,30 +521,17 @@ def _cases(func, fixture_layers=()) -> Iterator[tuple[str, dict[str, Any], dict[
     Fixture params come first in the id and vary slowest, so the cases for
     one fixture value run together: ``test_save[sqlite-1]``, ``test_save[sqlite-2]``.
     """
-    layers = getattr(func, "__ok_params__", None) or []
-    if not layers and not fixture_layers:
+    layers = [*fixture_layers, *((None, layer) for layer in getattr(func, "__ok_params__", ()))]
+    if not layers:
         yield "", {}, {}, []
         return
-    if not fixture_layers:  # the usual case: only the test's own params
-        for combo in itertools.product(*(_options(*layer) for layer in layers)):
-            given = {}
-            for _, values, _ in combo:
-                given.update(values)
-            yield "-".join(label for label, _, _ in combo), given, {}, [xf for _, _, xf in combo if xf is not None]
-        return
-    per_layer = [(fname, _options(*layer)) for fname, layer in fixture_layers]
-    per_layer += [(None, _options(*layer)) for layer in layers]
-    owners = [fname for fname, _ in per_layer]
-    for combo in itertools.product(*(options for _, options in per_layer)):
+    owners = [owner for owner, _ in layers]  # the fixture a layer is on; None for the test's own
+    for combo in itertools.product(*(_options(*layer) for _, layer in layers)):
         given: dict[str, Any] = {}
         fparams: dict[str, dict[str, Any]] = {}
         for owner, (_, values, _) in zip(owners, combo):
-            if owner is None:
-                given.update(values)
-            else:
-                fparams.setdefault(owner, {}).update(values)
-        label = "-".join(label for label, _, _ in combo)
-        yield label, given, fparams, [xf for _, _, xf in combo if xf is not None]
+            (given if owner is None else fparams.setdefault(owner, {})).update(values)
+        yield "-".join(label for label, _, _ in combo), given, fparams, [xf for _, _, xf in combo if xf is not None]
 
 
 def _id_for(value: Any, index: int) -> str:
@@ -583,40 +567,20 @@ class _maybe_capture:
         return False
 
 
-_OK_DIR = os.path.dirname(os.path.abspath(__file__))
-
-
 def _format_exc(exc: BaseException, when: str) -> str:
     """Format an exception, hiding ok's own frames and showing the failing test's locals."""
     if isinstance(exc, FixtureError):
         return f"[{when}] {exc}"
-    tb = exc.__traceback__
-    frames = []
-    while tb is not None:
-        if not tb.tb_frame.f_code.co_filename.startswith(_OK_DIR):
-            frames.append(tb)
-        tb = tb.tb_next
     import traceback  # only when something failed
 
+    frames = [(frame, lineno) for frame, lineno in traceback.walk_tb(exc.__traceback__) if not checks.in_ok(frame)]
     lines = [f"[{when}]"]
     if frames:
-        summary = traceback.StackSummary.extract((tb.tb_frame, tb.tb_lineno) for tb in frames)
-        lines += [s.rstrip("\n") for s in summary.format()]
+        lines += [s.rstrip("\n") for s in traceback.StackSummary.extract(frames).format()]
     lines += [s.rstrip("\n") for s in traceback.format_exception_only(type(exc), exc)]
     if frames and isinstance(exc, AssertionError):
-        local_vars = frames[-1].tb_frame.f_locals
-        shown = {k: v for k, v in local_vars.items() if not k.startswith("@")}
+        shown = checks.shown_locals(frames[-1][0])
         if shown:
             lines.append("locals:")
-            for k, v in shown.items():
-                text = _safe_repr(v)
-                lines.append(f"    {k} = {text}")
+            lines += [f"    {name} = {text}" for name, text in shown]
     return "\n".join(lines)
-
-
-def _safe_repr(value: Any, limit: int = 200) -> str:
-    try:
-        text = repr(value)
-    except Exception as e:  # noqa: BLE001
-        text = f"<repr failed: {e!r}>"
-    return text if len(text) <= limit else text[: limit - 3] + "..."
