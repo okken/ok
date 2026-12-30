@@ -124,7 +124,8 @@ async def test_sleep():
     assert result == "done", f"{result=}"
 ```
 
-Fixtures can't be `async def` yet.
+Fixtures can't be `async def` yet; a test that uses one is reported as an
+error.
 
 ## Tests run in parallel
 

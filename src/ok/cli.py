@@ -43,7 +43,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         default="auto",
         help="number of worker processes; 0 runs tests in this process (default: auto = CPU count)",
     )
-    p.add_argument("-k", dest="keyword", help="only run tests whose id contains this text")
+    p.add_argument("-k", dest="keyword", help="only run tests with this text in their file path or function name; "
+                   "case matters, and parametrized case ids are not searched")
     p.add_argument("-x", "--exitfirst", action="store_true", help="stop after the first failure")
     p.add_argument("-s", dest="capture", action="store_false", help="don't capture print output")
     p.add_argument("-v", "--verbose", action="store_true", help="one line per test")

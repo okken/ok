@@ -36,6 +36,7 @@ file, one per line, for a long list of ids.
 `-k TEXT` runs the tests with that text in their file path or function name,
 like `tests/test_db.py::test_save`. It's plain text and case matters; there's
 no `and`, `or` or `not`. It doesn't look at case ids, the part in brackets.
+If nothing matches, ok says so and exits with 5.
 
 ## Options
 

@@ -213,6 +213,6 @@ That runs `test_pair[sqlite]` and `test_pair[postgres]`, never a sqlite
 * `resource=`: something only one test can use at a time; see
   [Shared resources](shared-resources.md).
 
-ok has no autouse fixtures and no `request`. To drop tests that can't run in
-this environment, put [`@ok.only_if`](startup-checks.md) on the fixture they
-use.
+ok has no autouse fixtures and no `request`, and fixtures can't be
+`async def` yet. To drop tests that can't run in this environment, put
+[`@ok.only_if`](startup-checks.md) on the fixture they use.

@@ -53,9 +53,13 @@ TEMPLATE_END
 
 - The README is shorter, and the documentation is now in `docs/`, with new pages
   for getting started, writing tests, built-in fixtures and the command line
+- When `-k` matches nothing, ok says what it looks at: file paths and function
+  names, with case, and not parametrized case ids. `ok --help` says so too
 
 ### Fixed
 
+- A test that uses an `async def` fixture is an error that says ok doesn't
+  support those yet. The test got a coroutine instead of the value
 - A test that called `sys.exit()` on a worker was lost, along with the tests
   that worker still had to run, and the run could exit 0. It is now an ordinary
   failure, as in pytest, with `-n0`, with `--pytest-compat` and when listing too
