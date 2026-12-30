@@ -105,7 +105,7 @@ def _collect_ok(opts, reporter, result: Collection, startup: bool) -> None:
         opts.startup = started.values if started is not None else {}
         ex = _executor(opts)
         # Only cache when no startup value can change what a condition says.
-        cache = ListCache(opts.root, "none" if startup else "skipped") if not opts.startup else None
+        cache = ListCache(opts.root, allow_unchecked=not startup) if not opts.startup else None
         for path in iter_test_files(opts.paths):
             _report(_list_file(ex, cache, path, opts, check_all=startup), reporter, result)
         result.session_errors += ex.close()
@@ -143,7 +143,7 @@ def _collect_compat(opts, reporter, result: Collection) -> None:
     root = os.path.abspath(opts.root)
     ini_root, inipath, _ = find_ini(root)
     ex = None
-    cache = ListCache(root, "none", is_test_file=compat_test_file(root),
+    cache = ListCache(root, is_test_file=compat_test_file(root),
                       extra=["pytest-compat", inipath, _stamp(inipath) if inipath else None], tag="-compat")
     for file in iter_compat_files(opts.paths, root):
         path, rel, tests = file.path, file.relpath, file.tests

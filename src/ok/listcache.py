@@ -32,6 +32,7 @@ files, nothing is written when ``PYTHONDONTWRITEBYTECODE`` is set.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -63,7 +64,9 @@ def _ok_stamp() -> list:
 
 
 class ListCache:
-    def __init__(self, root: str, mode: str, is_test_file=None, extra: list | None = None, tag: str = ""):
+    def __init__(
+        self, root: str, allow_unchecked: bool = False, is_test_file=None, extra: list | None = None, tag: str = ""
+    ):
         from ok.discover import is_test_file as default
 
         self.is_test_file = is_test_file or default
@@ -72,13 +75,12 @@ class ListCache:
         # extra: more that has to match, e.g. ["pytest-compat", the ini file and its stamp]
         self.key = [VERSION, self.root, list(sys.version_info[:2]), _ok_stamp(), *(extra or [])]
         self.tag = tag  # in the file name, so --pytest-compat listings sit beside ok's own
-        self.allow_unchecked = mode == "skipped"
+        self.allow_unchecked = allow_unchecked  # take listings with conditions that weren't checked
         self.write = not sys.dont_write_bytecode
         self._stamps: dict[str, list | None] = {}  # each path is looked at once per run
         self._skip = self._library_dirs()
         self._seen_modules = 0
         self._deps: set[str] = set()
-        self.hits = self.misses = 0
 
     # --- reading --------------------------------------------------------
 
@@ -93,9 +95,8 @@ class ListCache:
             with open(_cache_path(path, self.tag), encoding="utf-8") as f:
                 entry = json.load(f)
         except (OSError, ValueError):
-            self.misses += 1
             return None
-        ok = (
+        fresh = (
             isinstance(entry, dict)
             and entry.get("key") == self.key
             and entry.get("file") == self._stamp(path)
@@ -103,11 +104,7 @@ class ListCache:
             and all(self._stamp(p) == s for p, s in entry.get("deps", ()))
             and (self.allow_unchecked or not entry.get("unchecked"))
         )
-        if not ok:
-            self.misses += 1
-            return None
-        self.hits += 1
-        return entry
+        return entry if fresh else None
 
     # --- writing --------------------------------------------------------
 
@@ -163,7 +160,5 @@ class ListCache:
                 json.dump(entry, f, separators=(",", ":"))
             os.replace(tmp, target)
         except OSError:
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(tmp)
-            except OSError:
-                pass
