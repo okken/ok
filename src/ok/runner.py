@@ -212,7 +212,7 @@ class _LaneSource:
 
     def get(self):
         """Return ``(work, from_lane)``; ``(None, False)`` when both queues are done."""
-        while not (self.lane_done and self.tasks_done):
+        while True:
             if not self.lane_done:
                 try:
                     # Block only when nothing else can come.
@@ -224,16 +224,16 @@ class _LaneSource:
                         self.lane_done = True
                         continue
                     return work, True
-            if not self.tasks_done:
-                try:
-                    work = self.tasks.get(timeout=None if self.lane_done else self.POLL)
-                except self.empty:
-                    continue
-                if work is None:
-                    self.tasks_done = True
-                    continue
-                return work, False
-        return None, False
+            elif self.tasks_done:
+                return None, False
+            try:
+                work = self.tasks.get(timeout=None if self.lane_done else self.POLL)
+            except self.empty:
+                continue
+            if work is None:
+                self.tasks_done = True
+                continue
+            return work, False
 
 
 #: Bytes kept for the id of the test a worker is running.
@@ -749,9 +749,7 @@ class _Fd:
         return self.fd
 
     def close(self) -> None:
-        if self.fd >= 0:
-            os.close(self.fd)
-            self.fd = -1
+        os.close(self.fd)
 
 
 class _Flag:
@@ -856,8 +854,8 @@ class _PipeQueue:
             # token is there. Waiting on select alone hung whole runs.
             select.select([self.token[0]], [], [], left)
             try:
-                if os.read(self.token[0], 1):
-                    return True
+                os.read(self.token[0], 1)
+                return True
             except BlockingIOError:
                 pass  # another worker has it
             if deadline is not None and time.monotonic() >= deadline:
@@ -882,30 +880,27 @@ class _ForkedProcess:
         self.pid = pid
         self.exitcode: int | None = None
 
-    def _reap(self, block: bool) -> None:
+    def _reap(self) -> None:
         if self.exitcode is not None:
             return
         try:
-            pid, status = os.waitpid(self.pid, 0 if block else os.WNOHANG)
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
         except ChildProcessError:  # pragma: no cover - already reaped
             self.exitcode = -1
             return
         if pid:
             self.exitcode = os.waitstatus_to_exitcode(status)
 
-    def join(self, timeout: float | None = None) -> None:
-        if timeout is None:
-            self._reap(True)
-            return
+    def join(self, timeout: float) -> None:
         deadline = time.monotonic() + timeout
         while True:
-            self._reap(False)
+            self._reap()
             if self.exitcode is not None or time.monotonic() >= deadline:
                 return
             time.sleep(0.002)
 
     def is_alive(self) -> bool:
-        self._reap(False)
+        self._reap()
         return self.exitcode is None
 
     def terminate(self) -> None:  # pragma: no cover - killing a stuck or interrupted worker

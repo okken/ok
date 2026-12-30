@@ -83,7 +83,6 @@ class Executor:
         self.fixtures = FixtureManager()
         self._modules: dict[str, ModuleType | BaseException] = {}
         self._available: dict[str, dict[str, FixtureDef]] = {}
-        self._layers: dict[tuple[str, str], list] = {}
         if rewrite:
             from ok import rewrite as _rewrite
 
@@ -157,14 +156,8 @@ class Executor:
                 return
         test_xfail = getattr(func, "__ok_xfail__", None)
         try:
-            lkey = (item.path, item.name)
-            cached = self._layers.get(lkey)
-            if cached is None:
-                cached = self._layers[lkey] = (
-                    _fixture_layers(func, argnames, available),
-                    _conditions(func, argnames, available),
-                )
-            fixture_layers, conditions = cached
+            fixture_layers = _fixture_layers(func, argnames, available)
+            conditions = _conditions(func, argnames, available)
         except FixtureError as e:
             yield self._result(item.nodeid, item, ERROR, start, longrepr=f"[setup] {e}")
             return
@@ -447,8 +440,6 @@ def _fixture_layers(func, argnames: list[str], available: dict[str, FixtureDef])
     layered: set[str] = set()
 
     def add_layers(fdef: FixtureDef) -> None:
-        if fdef.name in layered:
-            return
         layered.add(fdef.name)
         if fdef.bad_params:
             raise FixtureError(

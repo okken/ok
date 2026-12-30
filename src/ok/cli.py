@@ -188,7 +188,3 @@ def _split_ids(args: list[str]) -> tuple[list[str], dict]:
     for key in whole:
         select.pop(key, None)
     return paths, select or None
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

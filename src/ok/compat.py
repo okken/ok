@@ -343,16 +343,15 @@ def _outcome_kind(exc: BaseException) -> str | None:
     """Map pytest's (and ok's) control-flow exceptions to an outcome."""
     if isinstance(exc, OkSkipped):
         return SKIPPED
-    mod = sys.modules.get("_pytest.outcomes")
-    if mod is not None:
-        if isinstance(exc, mod.XFailed):
-            return XFAILED
-        if isinstance(exc, mod.Skipped):
-            return SKIPPED
-        if isinstance(exc, mod.Failed):
-            return FAILED
-        if isinstance(exc, mod.Exit):
-            return "exit"
+    mod = _pytest_outcomes()
+    if isinstance(exc, mod.XFailed):
+        return XFAILED
+    if isinstance(exc, mod.Skipped):
+        return SKIPPED
+    if isinstance(exc, mod.Failed):
+        return FAILED
+    if isinstance(exc, mod.Exit):
+        return "exit"
     return None
 
 
@@ -502,10 +501,7 @@ class FixtureLookup:
         if not chain:
             return None
         if below is not None and below.name == name:
-            try:
-                i = chain.index(below)
-            except ValueError:
-                return chain[-1]
+            i = chain.index(below)
             return chain[i - 1] if i > 0 else None
         return chain[-1]
 
@@ -969,22 +965,18 @@ class CompatFixtureManager:
         active.finalizers.append(finalizer)
         self.stacks[scope].append(active)
 
-    def finish(self, scope: str, keep=None) -> list[BaseException]:
-        """Tear down a scope's fixtures, newest first. ``keep(active)`` spares some."""
+    def finish(self, scope: str) -> list[BaseException]:
+        """Tear down a scope's fixtures, newest first."""
         errors: list[BaseException] = []
         stack = self.stacks[scope]
-        remaining = []
         for active in reversed(stack):
-            if keep is not None and active.key[0] != "finalizer" and keep(active):
-                remaining.append(active)
-                continue
             for fin in reversed(active.finalizers):
                 try:
                     fin()
                 except BaseException as e:  # noqa: BLE001
                     errors.append(e)
             self.cache.pop(active.key, None)
-        stack[:] = list(reversed(remaining))
+        stack.clear()
         return errors
 
     def finish_all(self) -> list[BaseException]:
@@ -1611,8 +1603,7 @@ class CompatExecutor(Executor):
             import platform
 
             namespace = {"os": _os, "sys": sys, "platform": platform, "config": self.config}
-            if ctx.module is not None:
-                namespace.update(vars(ctx.module))
+            namespace.update(vars(ctx.module))
             return bool(eval(cond, namespace))  # noqa: S307 - pytest does the same
         return bool(cond)
 

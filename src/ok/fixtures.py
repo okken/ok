@@ -111,8 +111,6 @@ def param_ref(name: str, available: dict[str, FixtureDef]) -> tuple[FixtureDef, 
 
 def param_ref_problem(name: str, available: dict[str, FixtureDef]) -> str | None:
     """Why a name that looks like ``fixture__param`` isn't one, or None if it doesn't look like one."""
-    if name in available:
-        return None
     i = name.find("__", 1)
     while i != -1:
         prefix, param = name[:i], name[i + 2 :]
