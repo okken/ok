@@ -109,5 +109,68 @@ jobs:
           merge-multiple: true
       - name: Combine and report
         run: tox -e coverage-report
-      - name: Add the report to the job summary
-        run: .tox/coverage-report/bin/coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+      - name: Write the report for the job summary, PR comment and badge
+        run: |
+          coverage=.tox/coverage-report/bin/coverage
+          total=$($coverage report --format=total)
+          {
+            echo "### Coverage: $total%"
+            echo
+            echo "Linux and Windows combined. Files at 100% are left out."
+            echo
+            $coverage report --format=markdown
+          } > coverage.md
+          cat coverage.md >> "$GITHUB_STEP_SUMMARY"
+          if (( total >= 90 )); then color=brightgreen; elif (( total >= 75 )); then color=yellow; else color=red; fi
+          printf '{"schemaVersion": 1, "label": "coverage", "message": "%s%%", "color": "%s"}\n' "$total" "$color" > coverage.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: report
+          path: |
+            coverage.md
+            coverage.json
+
+  # These two can write to the repo, so they check out and run none of its code.
+  coverage-comment:
+    name: coverage comment
+    needs: coverage-report
+    # A pull request from a fork gets a read-only token, so it has no comment.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: report
+      - name: Post the report, replacing the last one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file coverage.md --edit-last --create-if-none
+
+  # The README's badge reads coverage.json from the "badges" branch, which holds
+  # only that file.
+  coverage-badge:
+    name: coverage badge
+    needs: coverage-report
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: report
+      - name: Publish the badge data
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q badges
+          cp coverage.json badges/
+          cd badges
+          git add coverage.json
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Coverage badge"
+          git push -f "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" HEAD:badges
