@@ -8,7 +8,8 @@ from ok.api import SCOPES, FixtureSpec, fixture
 
 TYPE_CHECKING = False  # typing costs ~5ms to import; only type checkers need it
 if TYPE_CHECKING:
-    from typing import Any, Callable
+    from pathlib import Path
+    from typing import Any, Callable, Iterator
 
 # Kept out of the import of ok, which every run pays for: inspect (~8ms),
 # pathlib, tempfile and shutil (~6ms) are imported where they're first needed.
@@ -71,11 +72,10 @@ class FixtureDef:
         self.resources = spec.resources
         self.startup = spec.startup
         self.only_if = getattr(func, "__ok_only_if__", ())
-        required, accepted, takes_kwargs = arg_info(func)
+        self.argnames, accepted, takes_kwargs = arg_info(func)
         # @ok.parametrize on the fixture: layers like a test's, values given by name.
         self.params = list(getattr(func, "__ok_params__", None) or ())
         self.param_names = {n for layer in self.params for n in layer[0]}
-        self.argnames = required
         # Arguments that come from other fixtures (not this fixture's own params).
         self.fixture_args = [a for a in self.argnames if a not in self.param_names]
         self.bad_params = sorted(self.param_names - accepted) if not takes_kwargs else []
@@ -93,34 +93,38 @@ def fixtures_in(namespace: dict[str, Any], origin: str) -> dict[str, FixtureDef]
     return found
 
 
+def _splits(name: str) -> Iterator[tuple[str, str]]:
+    """Each way to read ``name`` as ``fixture__param``."""
+    i = name.find("__", 1)
+    while i != -1:
+        yield name[:i], name[i + 2 :]
+        i = name.find("__", i + 1)
+
+
 def param_ref(name: str, available: dict[str, FixtureDef]) -> tuple[FixtureDef, str] | None:
     """(fixture, param) for a ``fixture__param`` name like ``db__dialect``, else None.
 
-    A real fixture with that name wins. The split is tried at each ``__``.
+    A real fixture with that name wins.
     """
     if name in available:
         return None
-    i = name.find("__", 1)
-    while i != -1:
-        fdef = available.get(name[:i])
-        if fdef is not None and name[i + 2 :] in fdef.param_names:
-            return fdef, name[i + 2 :]
-        i = name.find("__", i + 1)
+    for prefix, param in _splits(name):
+        fdef = available.get(prefix)
+        if fdef is not None and param in fdef.param_names:
+            return fdef, param
     return None
 
 
 def param_ref_problem(name: str, available: dict[str, FixtureDef]) -> str | None:
     """Why a name that looks like ``fixture__param`` isn't one, or None if it doesn't look like one."""
-    i = name.find("__", 1)
-    while i != -1:
-        prefix, param = name[:i], name[i + 2 :]
+    for prefix, param in _splits(name):
         fdef = available.get(prefix)
-        if fdef is not None and param:
-            if fdef.param_names:
-                params = ", ".join(map(repr, sorted(fdef.param_names)))
-                return f"{name!r}: fixture {prefix!r} has no parametrized argument {param!r} (it has {params})"
-            return f"{name!r}: fixture {prefix!r} isn't parametrized, so there is no {param!r} to read"
-        i = name.find("__", i + 1)
+        if fdef is None or not param:
+            continue
+        if fdef.param_names:
+            params = ", ".join(map(repr, sorted(fdef.param_names)))
+            return f"{name!r}: fixture {prefix!r} has no parametrized argument {param!r} (it has {params})"
+        return f"{name!r}: fixture {prefix!r} isn't parametrized, so there is no {param!r} to read"
     return None
 
 
@@ -220,37 +224,41 @@ class FixtureManager:
         # Not in own: the test's own parametrize gives this name, replacing the fixture's list.
         return own[arg] if arg in own else function_cache[arg]
 
+    def _closure(self, fdef: FixtureDef, available: dict[str, FixtureDef]) -> tuple[list[FixtureDef], set[str]]:
+        """(parametrized fixtures behind ``fdef``, every name it reaches), worked out once."""
+        key = (id(fdef), id(available))
+        if key in self._closures:
+            return self._closures[key]
+        parametrized = [fdef] if fdef.params else []
+        reached = set(fdef.fixture_args)
+        seen: set[str] = set()
+        todo = list(fdef.fixture_args)
+        while todo:
+            name = todo.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            d = available.get(name)
+            if d is None:
+                ref = param_ref(name, available)
+                if ref is not None and ref[0] not in parametrized:
+                    parametrized.append(ref[0])  # it reads db__dialect, so one instance per dialect
+                continue
+            if d.params and d not in parametrized:
+                parametrized.append(d)
+            reached.update(d.fixture_args)
+            todo.extend(d.fixture_args)
+        self._closures[key] = (parametrized, reached)
+        return parametrized, reached
+
     def _param_key(self, fdef: FixtureDef, available, function_cache) -> tuple:
         """Which parametrized values a scoped fixture was set up with, so each value gets its own instance."""
-        ckey = (id(fdef), id(available))
-        found = self._closures.get(ckey)
-        if found is None:
-            closure, seen, todo = [], set(), list(fdef.fixture_args)
-            reached = set(fdef.fixture_args)
-            if fdef.params:
-                closure.append(fdef)
-            while todo:
-                n = todo.pop()
-                d = available.get(n)
-                if n in seen:
-                    continue
-                if d is None:
-                    ref = param_ref(n, available)
-                    if ref is not None and ref[0] not in closure:
-                        closure.append(ref[0])  # it reads db__dialect, so one instance per dialect
-                    continue
-                seen.add(n)
-                if d.params:
-                    closure.append(d)
-                reached.update(d.fixture_args)
-                todo.extend(d.fixture_args)
-            found = self._closures[ckey] = (closure, reached)
-        closure, reached = found
-        if not closure and (not self._given or reached.isdisjoint(self._given)):
+        parametrized, reached = self._closure(fdef, available)
+        if not parametrized and (not self._given or reached.isdisjoint(self._given)):
             return ()  # the usual case: nothing parametrized behind this fixture
         key = tuple(
             (d.name, tuple(_value_key(self._param_value(d, n, function_cache)) for n in sorted(d.param_names)))
-            for d in closure
+            for d in parametrized
             # Skip fixtures this case doesn't set up: replaced by a test param of the same
             # name, or reached only through one that is.
             if d.name not in self._given and (d.name in self._fparams or d.param_names <= self._given.keys())
@@ -291,9 +299,8 @@ class FixtureManager:
             arg: self._get(arg, available, module_key, function_cache, stack + (name,), fdef.scope)
             for arg in fdef.fixture_args
         }
-        if fdef.param_names:
-            for arg in fdef.param_names:
-                kwargs[arg] = self._param_value(fdef, arg, function_cache)
+        for arg in fdef.param_names:
+            kwargs[arg] = self._param_value(fdef, arg, function_cache)
         active = _start(fdef, kwargs)
         self._teardown[fdef.scope].append(active)
         if key is not None:
