@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import os
 
-from ok.discover import _conftests_between
+from ok.discover import conftests_between
 from ok.execute import PRELOADED, _format_exc, import_file
 from ok.fixtures import FixtureDef, _start
 
@@ -55,7 +55,7 @@ def startup_conftests(root: str, paths: list[str]) -> list[str]:
     for p in paths:
         p = os.path.abspath(p)
         directory = p if os.path.isdir(p) else os.path.dirname(p)
-        for c in reversed(_conftests_between(root, directory)):
+        for c in conftests_between(root, directory):
             if c in found:
                 continue
             try:

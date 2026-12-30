@@ -45,7 +45,7 @@ from types import ModuleType, SimpleNamespace
 from typing import Any, Iterator
 
 from ok.api import Skipped as OkSkipped
-from ok.discover import SKIP_DIRS, Item, _conftests_between, _constant_names
+from ok.discover import SKIP_DIRS, Item, _call_name, _constant_name, _keyword, conftests_between
 from ok.execute import ERROR, FAILED, PASSED, SKIPPED, Executor, _format_exc, _maybe_capture, raise_if_interrupted
 
 XFAILED, XPASSED = "xfailed", "xpassed"
@@ -1265,7 +1265,7 @@ class CompatExecutor(Executor):
 
     def _conftest_paths(self, path: str) -> list[str]:
         root = self.ini_root if path.startswith(self.ini_root) else self.root
-        return list(reversed(_conftests_between(root, os.path.dirname(path))))
+        return conftests_between(root, os.path.dirname(path))
 
     def _context(self, path: str) -> _FileContext:
         ctx = self._contexts.get(path)
@@ -1789,31 +1789,19 @@ def _xdist_group(expr: ast.expr) -> tuple[str, ...]:
         value = expr.args[0] if expr.args else next((k.value for k in expr.keywords if k.arg == "name"), None)
     if value is None:
         return ("default",)  # as pytest-xdist names it
-    return (_constant_names(value),)
+    return (_constant_name(value),)
 
 
 def _is_fixture(node) -> bool:
-    for d in node.decorator_list:
-        target = d.func if isinstance(d, ast.Call) else d
-        name = target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", None)
-        if name == "fixture":
-            return True
-    return False
+    return any(_call_name(d) == "fixture" for d in node.decorator_list)
 
 
 def _high_scope_fixture(decorator) -> bool:
-    if not isinstance(decorator, ast.Call):
+    scope = _keyword(decorator, "scope") if _call_name(decorator) == "fixture" else None
+    if scope is None:
         return False
-    func = decorator.func
-    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
-    if name != "fixture":
-        return False
-    for kw in decorator.keywords:
-        if kw.arg == "scope":
-            if isinstance(kw.value, ast.Constant):
-                return kw.value.value in _HIGH_SCOPES
-            return True
-    return False
+    # A computed scope may be one of them.
+    return scope.value in _HIGH_SCOPES if isinstance(scope, ast.Constant) else True
 
 
 def _walk(directory: str, file_patterns, norecurse, seen: set | None = None) -> Iterator[str]:
@@ -1866,7 +1854,7 @@ def iter_compat_files(paths: list[str], root: str | None = None) -> Iterator[tup
 
     def conftest_high(directory: str) -> bool:
         if directory not in by_dir:
-            by_dir[directory] = any(_scan(c, (), ())[1] for c in _conftests_between(ini_root, directory))
+            by_dir[directory] = any(_scan(c, (), ())[1] for c in conftests_between(ini_root, directory))
         return by_dir[directory]
 
     marks = None

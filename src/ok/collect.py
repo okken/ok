@@ -32,7 +32,7 @@ from __future__ import annotations
 import os
 import time
 
-from ok.discover import NOT_FOUND, Item, _conftests_between, _scan, iter_test_files
+from ok.discover import NOT_FOUND, Item, conftests_between, _scan, iter_test_files
 from ok.execute import (
     ERROR,
     _cases,
@@ -106,7 +106,7 @@ def collect(opts, reporter, startup: bool = True) -> Collection:
 def _list_file(ex, cache, root: str, path: str, startup, opts):
     """("test" or "error", record) for one test file: from the cache, or by importing it."""
     rel = os.path.relpath(path, root)
-    conftests = _conftests_between(root, os.path.dirname(path)) if cache is not None else []
+    conftests = conftests_between(root, os.path.dirname(path)) if cache is not None else []
     entry = cache.load(path, conftests) if cache is not None else None
     if entry is not None:
         tests = [tuple(t) for t in entry["tests"]]
@@ -132,7 +132,7 @@ def _collect_compat(opts, reporter, result: Collection) -> None:
     cache = ListCache(root, "none", is_test_file=compat_test_file(root),
                       extra=["pytest-compat", inipath, _stamp(inipath) if inipath else None], tag="-compat")
     for path, rel, tests, _high, _grouped in iter_compat_files(opts.paths, root):
-        conftests = _conftests_between(ini_root, os.path.dirname(path))
+        conftests = conftests_between(ini_root, os.path.dirname(path))
         entry = cache.load(path, conftests)
         if entry is not None:
             found = [("skipped" if r.get("skipped") else "test", r) for r in entry["records"]]
