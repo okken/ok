@@ -554,3 +554,147 @@ def test_workers_start_with_stdin_closed(tmp_path):
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "1 passed" in proc.stdout
+
+
+def test_an_interrupted_run_does_not_wait_for_a_long_test(tmp_path):
+    import time
+
+    write(tmp_path, {"test_a.py": """
+        import pathlib
+        import time
+
+        started = pathlib.Path(__file__).with_name("started")
+
+        def test_long():
+            started.touch()
+            time.sleep(50)
+
+        def test_stop():
+            while not started.exists():
+                time.sleep(0.01)
+            raise KeyboardInterrupt
+    """})
+    t0 = time.monotonic()
+    code, out = run_ok(tmp_path, "-n2")
+    assert code == 2, out
+    assert time.monotonic() - t0 < 30
+
+
+def test_an_interrupted_run_tears_down_on_the_workers(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import pathlib
+        import ok
+
+        @ok.fixture(scope="session")
+        def server():
+            yield
+            pathlib.Path(__file__).with_name("stopped").touch()
+
+        def test_stop(server):
+            raise KeyboardInterrupt
+    """})
+    code, out = run_ok(tmp_path, "-n2")
+    assert code == 2, out
+    assert (tmp_path / "stopped").exists()
+
+
+def test_exitfirst_stops_inside_a_kept_together_file(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import pathlib
+        import time
+        import ok
+
+        @ok.fixture(scope="module")
+        def shared(): pass
+
+        def test_fails(shared): assert False
+
+        def test_slow(shared): time.sleep(1)  # long enough for the main process to say stop
+
+        def test_never(shared): pathlib.Path(__file__).with_name("ran").touch()
+    """})
+    code, out = run_ok(tmp_path, "-n2", "-x")
+    assert code == 1, out
+    assert not (tmp_path / "ran").exists()
+
+
+def test_exitfirst_stops_after_a_crash(tmp_path):
+    write(tmp_path, {"test_a.py": "import os\n\ndef test_crash(): os._exit(3)\n\ndef test_after(): pass\n"})
+    code, out = run_ok(tmp_path, "-n1", "-x")
+    assert code == 1, out
+    assert "\n1 error in" in out
+
+
+def test_a_message_that_arrives_in_pieces():
+    import os
+
+    from ok.runner import _Fd, _Inbox, _Sender
+
+    if os.name == "nt":
+        ok.skip("forked workers are Linux and macOS only")
+    r, w = os.pipe()
+    _Sender(_Fd(w)).send(("result", "x" * 100))
+    whole = os.read(r, 1000)
+    inbox = _Inbox(_Fd(r))
+    os.write(w, whole[:50])
+    assert inbox.read() == []
+    os.write(w, whole[50:])
+    assert inbox.read() == [("result", "x" * 100)]
+
+
+def test_watching_for_room_in_a_full_queue():
+    import os
+
+    from ok.runner import _PipeQueue, _Waiter
+
+    if os.name == "nt":
+        ok.skip("forked workers are Linux and macOS only")
+    q, waiter = _PipeQueue(shared=False), _Waiter()
+    waiter.want_write(q, "flush")
+    assert waiter.wait(0) == ["flush"]
+    waiter.want_write(q, "flush")  # already watching
+    assert waiter.wait(0) == ["flush"]
+    waiter.want_write(q, None)
+    assert waiter.wait(0) == []
+    waiter.close()
+
+
+# -- what a failure and a dropped test say --
+
+
+def test_a_local_whose_repr_fails(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        class Broken:
+            def __repr__(self):
+                raise ValueError("no repr")
+
+        def test_a():
+            thing = Broken()
+            assert not thing
+    """})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 1, out
+    assert "thing = <repr failed: ValueError('no repr')>" in out
+
+
+def test_a_condition_without_source(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.only_if(eval("lambda: False"))
+        def test_a(): pass
+    """})
+    code, out = run_ok(tmp_path, "-n0", "-v")
+    assert "test_a DESELECTED (its condition is false)" in out
+
+
+@ok.parametrize("line, text", [
+    ("@ok.only_if(lambda x: x > 1)", "lambda x: x > 1"),
+    ("@ok.only_if(lambda a, b: f(a, b), reason='no')", "lambda a, b: f(a, b)"),
+    ("enough = lambda n: n > 1\n", "lambda n: n > 1"),
+    ("@ok.only_if(enough)", ""),
+])
+def test_the_lambda_in_a_line(line, text):
+    from ok.execute import _lambda_text
+
+    assert _lambda_text(line) == text

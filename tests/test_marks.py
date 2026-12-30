@@ -111,6 +111,24 @@ COMPAT = {
 
         def test_module_mark(): pass
     """,
+    "tests/test_shared_list.py": """
+        import pytest
+        from .utils import lock
+
+        both = [pytest.mark.filterwarnings("error"), lock]
+        pytestmark = both
+
+        def test_list_mark(): pass
+    """,
+    "tests/test_no_name.py": """
+        import pytest
+
+        @pytest.mark.xdist_group
+        def test_bare(): pass
+
+        @pytest.mark.xdist_group()
+        def test_called(): pass
+    """,
     "tests/test_classes.py": """
         from .utils import lock
 
@@ -136,6 +154,7 @@ def test_xdist_group_is_found(tmp_path):
     write(tmp_path, COMPAT)
     assert lane(iter_compat_batches([str(tmp_path)], root=str(tmp_path))) == {
         "test_shared", "test_pythonpath", "test_direct", "test_module_mark",
+        "test_list_mark", "test_bare", "test_called",
         "TestMarked", "TestAttribute", "TestMethod",
     }
 
@@ -166,3 +185,28 @@ def test_xdist_group_suite_passes(tmp_path):
     write(tmp_path, {**COMPAT, **{f"tests/test_dir_{i}.py": body for i in range(6)}})
     code, out = run_ok(tmp_path, "--pytest-compat", "-n4")
     assert code == 0, out
+
+
+@ok.parametrize("lines, mark, found", [
+    ok.param("workdir: object = ok.resource('workdir')", "workdir", True, id="annotated"),
+    ok.param("workdir: object\nworkdir = ok.resource('workdir')", "workdir", True, id="annotation alone"),
+    ok.param("if True:\n    workdir = ok.resource('workdir')\nelse:\n    workdir = None", "workdir", True, id="if"),
+    ok.param("a, b = 1, 2\nworkdir = ok.resource('workdir')", "workdir", True, id="after unpacking"),
+    ok.param("from marks import *\nfrom empty import *", "workdir", True, id="second star has none"),
+    ok.param("a, workdir = 1, ok.resource('workdir')", "workdir", False, id="unpacked"),
+])
+def test_marks_assigned_in_other_ways(tmp_path, lines, mark, found):
+    write(tmp_path, {"marks.py": MARK, "empty.py": ""})
+    (tmp_path / "test_a.py").write_text(f"import ok\n{lines}\n\n@{mark}\ndef test_it(): pass\n")
+    assert lane(iter_batches([str(tmp_path)], root=str(tmp_path))) == ({"test_it"} if found else set())
+
+
+def test_marks_from_a_package_further_up(tmp_path):
+    write(tmp_path, {
+        "pkg/__init__.py": MARK,
+        "pkg/marks.py": MARK,
+        "pkg/sub/__init__.py": "",
+        "pkg/sub/test_a.py": "from ..marks import workdir\n\n@workdir\ndef test_module(): pass\n",
+        "pkg/test_b.py": "from . import workdir\n\n@workdir\ndef test_package(): pass\n",
+    })
+    assert lane(iter_batches([str(tmp_path)], root=str(tmp_path))) == {"test_module", "test_package"}

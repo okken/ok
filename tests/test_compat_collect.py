@@ -1,5 +1,10 @@
 """ok --pytest-compat finds the tests pytest finds. Needs pytest installed."""
 
+from unittest import mock
+
+import ok
+from ok.compat import iter_compat_batches
+
 from helpers import run_ok, write
 from test_compat import needs
 
@@ -93,6 +98,52 @@ def test_syntax_error_is_one_failing_file(tmp_path):
     assert code == 1, out
     assert "SyntaxError" in out, out
     assert "1 error, 1 passed" in out or "1 passed, 1 error" in out, out
+
+
+def names(batches):
+    return [i.name for work, _ in batches for i in (work if isinstance(work, list) else [work])]
+
+
+def test_keyword_and_missing_paths(tmp_path):
+    write(tmp_path, {
+        "test_a.py": "def test_one(): pass\ndef test_two(): pass\n",
+        "test_b.py": "def test_three(): pass\n",
+    })
+    assert names(iter_compat_batches([str(tmp_path)], "two", str(tmp_path))) == ["test_two"]
+    with ok.raises(FileNotFoundError):
+        list(iter_compat_batches([str(tmp_path / "gone")], None, str(tmp_path)))
+
+
+def test_a_directory_that_cannot_be_read_is_skipped(tmp_path):
+    # chmod wouldn't stop the read on Windows, or for root.
+    write(tmp_path, {"test_a.py": "def test_a(): pass\n"})
+    with mock.patch("os.scandir", side_effect=PermissionError):
+        assert names(iter_compat_batches([str(tmp_path)], None, str(tmp_path))) == []
+
+
+def test_a_link_back_up_the_tree_is_followed_once(tmp_path):
+    write(tmp_path, {"sub/test_a.py": "def test_a(): pass\n"})
+    try:
+        (tmp_path / "sub" / "up").symlink_to(tmp_path, target_is_directory=True)
+    except OSError:
+        ok.skip("this account can't make symlinks")
+    assert names(iter_compat_batches([str(tmp_path)], None, str(tmp_path))) == ["test_a"]
+
+
+def test_a_fixture_whose_scope_is_not_plain_text_keeps_its_file_together(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import pytest
+
+        SCOPE = "module"
+
+        @pytest.fixture(scope=SCOPE)
+        def shared(): pass
+
+        def test_a(shared): pass
+        def test_b(shared): pass
+    """})
+    ((work, _),) = iter_compat_batches([str(tmp_path)], None, str(tmp_path))
+    assert [i.name for i in work] == ["test_a", "test_b"]
 
 
 def test_a_path_that_is_not_there(tmp_path):

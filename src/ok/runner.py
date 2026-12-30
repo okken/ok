@@ -558,6 +558,7 @@ def _run_parallel(opts: Options, on_result, summary: Summary, on_started=None) -
     stop = pool.stop
     workers: dict[int, _Worker] = {}
     fed_all = False  # end markers are on the queues
+    patience = 5  # seconds the workers get to tear down and leave, before they are stopped
 
     def start_worker(slot: int, first=None) -> None:
         wid = len(workers)
@@ -569,8 +570,7 @@ def _run_parallel(opts: Options, on_result, summary: Summary, on_started=None) -
         workers[wid] = _Worker(wid, p, reader, slot, running)
         if fed_all:
             tasks.put(None)  # the end markers already sent are spoken for
-            if slot == 0:
-                lane.put(None)  # in case the worker it replaces already took the lane's
+            lane.put(None)  # in case the worker it replaces already took the lane's
 
     def end_queues() -> None:
         nonlocal fed_all
@@ -646,7 +646,8 @@ def _run_parallel(opts: Options, on_result, summary: Summary, on_started=None) -
                     del live[w.wid]
                     unwatch(w)
                     w.running = _read_running(w.running_buf)
-                    _report_crash(w, on_result, summary)
+                    if _report_crash(w, on_result, summary):
+                        stop.set()
                     if not stop.is_set():
                         # Keep the pool at strength so queued tests still run. The
                         # replacement first runs what was left of the crashed batch.
@@ -657,15 +658,16 @@ def _run_parallel(opts: Options, on_result, summary: Summary, on_started=None) -
                         watch(new)
     except KeyboardInterrupt:  # Ctrl-C, or a test that raised it
         stop.set()
-        for w in workers.values():
-            w.proc.terminate()
+        end_queues()  # wakes the workers with nothing to do
+        patience = 1
         raise
     finally:
         waiter.close()
         stop.set()
+        deadline = time.monotonic() + patience
         for w in workers.values():
-            w.proc.join(timeout=5)
-            if w.proc.is_alive():  # pragma: no cover - a hung worker
+            w.proc.join(timeout=max(0.0, deadline - time.monotonic()))
+            if w.proc.is_alive():
                 w.proc.terminate()
         pool.close()
     if feeder.error is not None:
@@ -680,13 +682,14 @@ def _left_over(w: _Worker) -> list:
     return w.batch[ids.index(w.running) + 1 :] if w.running in ids else []
 
 
-def _report_crash(w: _Worker, on_result, summary: Summary) -> None:
+def _report_crash(w: _Worker, on_result, summary: Summary) -> bool:
+    """Report it as an error of the test that was running; True if the run should stop (-x)."""
     w.proc.join(timeout=1)
     msg = f"worker {w.wid} died (exit code {w.proc.exitcode})"
     if w.running is None:  # pragma: no cover - a worker died between tests
         summary.session_errors.append(f"[crash] {msg}")
-        return
-    on_result(
+        return False
+    return on_result(
         {
             "nodeid": w.running,
             "path": w.running.split("::")[0],
@@ -903,14 +906,10 @@ class _ForkedProcess:
         self._reap()
         return self.exitcode is None
 
-    def terminate(self) -> None:  # pragma: no cover - killing a stuck or interrupted worker
+    def terminate(self) -> None:
         import signal
 
-        if self.is_alive():
-            try:
-                os.kill(self.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+        os.kill(self.pid, signal.SIGTERM)
 
 
 class _ForkPool:

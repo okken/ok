@@ -444,21 +444,14 @@ def fixtures_in(namespace: dict[str, Any], origin: str, in_class: bool = False) 
     for attr, obj in list(namespace.items()):
         if isinstance(obj, (int, str, float, bytes, tuple, list, dict, set, ModuleType)) or obj is None:
             continue
-        marker = _attr(obj, "_fixture_function_marker")  # pytest >= 8.4
-        if marker is not None and _attr(obj, "_get_wrapped_function") is not None:
-            func = obj._get_wrapped_function()
-            name = marker.name or _attr(obj, "name") or attr
-        else:
-            marker = _attr(obj, "_pytestfixturefunction")  # older pytest
-            if marker is not None:
-                func = obj
-                name = marker.name or getattr(obj, "__name__", attr)
-            else:
-                spec = _attr(obj, "__ok_fixture__")  # ok's own @ok.fixture
-                if spec is None or not callable(obj):
-                    continue
+        marker = _attr(obj, "_fixture_function_marker")
+        if marker is None or _attr(obj, "_get_wrapped_function") is None:
+            spec = _attr(obj, "__ok_fixture__")  # ok's own @ok.fixture
+            if spec is not None and callable(obj):
                 found.append(Fix(spec.name, obj, spec.scope, origin=origin, in_class=in_class))
-                continue
+            continue
+        func = obj._get_wrapped_function()
+        name = marker.name or _attr(obj, "name") or attr
         found.append(
             Fix(
                 name,
@@ -1431,7 +1424,7 @@ class CompatExecutor(Executor):
             from _pytest.mark.structures import HIDDEN_PARAM
 
             kw = dict(argnames=argnames, parametersets=parametersets, idfn=idfn, ids=ids, config=self.config, nodeid=nodeid)
-            if "func_name" in getattr(IdMaker, "__slots__", ()):  # pytest < 9
+            if "func_name" in getattr(IdMaker, "__slots__", ()):  # pragma: no cover - pytest 8.4; we test on the newest
                 kw["func_name"] = getattr(func, "__name__", None)
             idlist = IdMaker(**kw).make_unique_parameterset_ids()
             new = []
@@ -1519,8 +1512,11 @@ class CompatExecutor(Executor):
         instance = None
         node = Node(nodeid, nodeid.split("::")[-1], name, func, cls, ctx.module, item.path, all_marks, self.config, case)
         with _maybe_capture(self.capture, out), self._warnings(all_marks):
-            skip = self._skip_reason(node, all_marks, ctx)
-            xfail = self._xfail(node, all_marks, ctx)
+            try:
+                skip = self._skip_reason(node, all_marks, ctx)
+                xfail = self._xfail(node, all_marks, ctx) if skip is None else None
+            except Exception as e:  # noqa: BLE001 - a skipif or xfail condition that fails
+                return self._result(nodeid, item, ERROR, start, longrepr=_format_exc(e, "setup"), output=out.getvalue())
             if skip is not None:
                 return self._result(nodeid, item, SKIPPED, start, longrepr=skip, output=out.getvalue())
             if xfail is not None and not xfail["run"]:

@@ -56,8 +56,13 @@ TEMPLATE_END
   failure, as in pytest, with `-n0`, with `--pytest-compat` and when listing too
 - A `KeyboardInterrupt` or, with `--pytest-compat`, `pytest.exit()` in a test
   on a worker stops the run and exits 2, as it already did with `-n0`
+- With `--pytest-compat`, a `skipif` or `xfail` condition that raises is an
+  error for that test, as in pytest. It crashed ok, or on workers lost tests
 - An error in ok's own worker code is reported and exits 1, instead of leaving
   tests out of an otherwise clean run
+- An interrupted run gives its workers up to a second to tear down their
+  fixtures before it stops them
+- `-x` stops the run when a worker crashes, as for any other error
 - Runs with workers no longer hang when ok is started with stdin closed
 - A `conftest.py` that can't be read (bad permissions, say) stops the run with a
   clear message instead of a traceback

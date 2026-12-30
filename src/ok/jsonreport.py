@@ -133,12 +133,8 @@ class JsonReporter:
         rest = text.split("\n")
         if found:
             # The checks' own lines come first in the text; what follows "N failed checks" is the exception.
-            for i, line in enumerate(rest):
-                if re.match(r"^\d+ failed checks?$", line):
-                    rest = rest[i + 1:]
-                    break
-            else:
-                rest = []
+            count = next(i for i, line in enumerate(rest) if re.match(r"^\d+ failed checks?$", line))
+            rest = rest[count + 1:]
         if any(line.strip() for line in rest):
             body = "\n".join(rest)
             path, line = self._location(body, test_path)

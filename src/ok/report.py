@@ -16,12 +16,10 @@ NOTED = (SKIPPED, XFAILED, XPASSED, DESELECTED)  # outcomes shown with their rea
 
 
 class Reporter:
-    def __init__(self, verbose: bool = False, stream=None, color: bool | None = None):
+    def __init__(self, verbose: bool = False):
         self.verbose = verbose
-        self.out = stream or sys.stdout
-        if color is None:
-            color = self.out.isatty() and "NO_COLOR" not in os.environ
-        self.color = color
+        self.out = sys.stdout
+        self.color = self.out.isatty() and "NO_COLOR" not in os.environ
         self.problems: list[dict] = []
         self.skips: list[dict] = []
         self.deselected: list[dict] = []  # kept only when tests were asked for by id
