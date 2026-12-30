@@ -29,6 +29,7 @@ in Python by nature.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import struct
 import sys
@@ -39,7 +40,7 @@ import time
 # first needed and a -n 0 run doesn't pay for them.
 
 from ok.discover import iter_batches, iter_items
-from ok.execute import DESELECTED, ERROR, FAILED, Executor
+from ok.execute import DESELECTED, ERROR, FAILED, Executor, _format_exc
 
 
 class Options:
@@ -156,7 +157,7 @@ def run(opts: Options, reporter) -> Summary:
                 _run_inline(opts, on_result, summary, on_started)
             else:
                 _run_parallel(opts, on_result, summary, on_started)
-    except KeyboardInterrupt:  # pragma: no cover - Ctrl-C
+    except KeyboardInterrupt:  # Ctrl-C, or a test that raised it
         summary.interrupted = True
     finally:
         if started is not None:
@@ -211,7 +212,7 @@ class _LaneSource:
 
     def get(self):
         """Return ``(work, from_lane)``; ``(None, False)`` when both queues are done."""
-        while not (self.lane_done and self.tasks_done):
+        while True:
             if not self.lane_done:
                 try:
                     # Block only when nothing else can come.
@@ -223,16 +224,16 @@ class _LaneSource:
                         self.lane_done = True
                         continue
                     return work, True
-            if not self.tasks_done:
-                try:
-                    work = self.tasks.get(timeout=None if self.lane_done else self.POLL)
-                except self.empty:
-                    continue
-                if work is None:
-                    self.tasks_done = True
-                    continue
-                return work, False
-        return None, False
+            elif self.tasks_done:
+                return None, False
+            try:
+                work = self.tasks.get(timeout=None if self.lane_done else self.POLL)
+            except self.empty:
+                continue
+            if work is None:
+                self.tasks_done = True
+                continue
+            return work, False
 
 
 #: Bytes kept for the id of the test a worker is running.
@@ -406,6 +407,7 @@ def _worker_main(
     if report_starts:
         ex.on_start = lambda nodeid: conn.send(("started", nodeid))
     source = _LaneSource(tasks, lane) if lane is not None else _SharedSource(tasks)
+    errors = []
     try:
         while not stop.is_set():
             (work, from_lane), first = (first, None) if first else (source.get(), None)
@@ -425,8 +427,12 @@ def _worker_main(
                 if stop.is_set():
                     break
                 _run_one(item, ex, conn, running)
+    except KeyboardInterrupt:  # Ctrl-C, or a test that raised it: the whole run stops
+        conn.send(("interrupted", None))
+    except BaseException as e:  # noqa: BLE001 - tests are lost, so the run must not look clean
+        errors.append("[worker] ok itself failed, so some tests didn't run\n" + _format_exc(e, "worker"))
     finally:
-        conn.send(("done", ex.close()))
+        conn.send(("done", errors + ex.close()))
         conn.close()
 
 
@@ -533,7 +539,7 @@ class _Feeder:
                 self.pending.append(work)
                 if self.chunk() == 1:
                     self._send_pending()
-        except BaseException as e:  # noqa: BLE001 - raised again once the workers are stopped  # pragma: no cover
+        except BaseException as e:  # noqa: BLE001 - raised again once the workers are stopped
             self.error = e
             self.done = True
         return True
@@ -552,6 +558,7 @@ def _run_parallel(opts: Options, on_result, summary: Summary, on_started=None) -
     stop = pool.stop
     workers: dict[int, _Worker] = {}
     fed_all = False  # end markers are on the queues
+    patience = 5  # seconds the workers get to tear down and leave, before they are stopped
 
     def start_worker(slot: int, first=None) -> None:
         wid = len(workers)
@@ -563,8 +570,7 @@ def _run_parallel(opts: Options, on_result, summary: Summary, on_started=None) -
         workers[wid] = _Worker(wid, p, reader, slot, running)
         if fed_all:
             tasks.put(None)  # the end markers already sent are spoken for
-            if slot == 0:
-                lane.put(None)  # in case the worker it replaces already took the lane's
+            lane.put(None)  # in case the worker it replaces already took the lane's
 
     def end_queues() -> None:
         nonlocal fed_all
@@ -610,7 +616,7 @@ def _run_parallel(opts: Options, on_result, summary: Summary, on_started=None) -
                 waiter.want_write(q, (None, "flush") if waiting else None)
             for w, what in waiter.wait(timeout):
                 if w is None or w.wid not in live:
-                    continue  # pragma: no cover - a late event from a gone worker
+                    continue  # a queue has room (flushed above), or a late event from a gone worker
                 if what == "conn":
                     msgs = w.inbox.read()
                 else:
@@ -626,7 +632,9 @@ def _run_parallel(opts: Options, on_result, summary: Summary, on_started=None) -
                         on_started(payload)
                     elif kind == "took":
                         w.batch, w.batch_from_lane = payload
-                    elif kind == "done":
+                    elif kind == "interrupted":
+                        raise KeyboardInterrupt
+                    else:  # done
                         summary.session_errors += payload
                         done = True
                 if done:
@@ -638,8 +646,11 @@ def _run_parallel(opts: Options, on_result, summary: Summary, on_started=None) -
                     del live[w.wid]
                     unwatch(w)
                     w.running = _read_running(w.running_buf)
-                    _report_crash(w, on_result, summary)
-                    if not stop.is_set():
+                    if _report_crash(w, on_result, summary):
+                        stop.set()
+                    # One that died before its first test isn't replaced: the next would
+                    # most likely die the same way, and the run would never end.
+                    if w.running is not None and not stop.is_set():
                         # Keep the pool at strength so queued tests still run. The
                         # replacement first runs what was left of the crashed batch.
                         rest = _left_over(w)
@@ -647,38 +658,38 @@ def _run_parallel(opts: Options, on_result, summary: Summary, on_started=None) -
                         new = workers[len(workers) - 1]
                         live[new.wid] = new
                         watch(new)
-    except KeyboardInterrupt:  # pragma: no cover - Ctrl-C
+    except KeyboardInterrupt:  # Ctrl-C, or a test that raised it
         stop.set()
-        for w in workers.values():
-            w.proc.terminate()
+        end_queues()  # wakes the workers with nothing to do
+        patience = 1
         raise
     finally:
         waiter.close()
         stop.set()
+        deadline = time.monotonic() + patience
         for w in workers.values():
-            w.proc.join(timeout=5)
-            if w.proc.is_alive():  # pragma: no cover - a hung worker
+            w.proc.join(timeout=max(0.0, deadline - time.monotonic()))
+            if w.proc.is_alive():
                 w.proc.terminate()
         pool.close()
     if feeder.error is not None:
-        raise feeder.error  # pragma: no cover - discovery itself failed
+        raise feeder.error  # a bug in ok: discovery itself failed
 
 
 def _left_over(w: _Worker) -> list:
     """Tests of a crashed worker's file that never started."""
-    if w.running is None:  # pragma: no cover - a worker died between tests
-        return w.batch  # died after taking the file, before its first test
     ids = [i.nodeid for i in w.batch]
     return w.batch[ids.index(w.running) + 1 :] if w.running in ids else []
 
 
-def _report_crash(w: _Worker, on_result, summary: Summary) -> None:
+def _report_crash(w: _Worker, on_result, summary: Summary) -> bool:
+    """Report it as an error of the test that was running; True if the run should stop (-x)."""
     w.proc.join(timeout=1)
     msg = f"worker {w.wid} died (exit code {w.proc.exitcode})"
-    if w.running is None:  # pragma: no cover - a worker died between tests
-        summary.session_errors.append(f"[crash] {msg}")
-        return
-    on_result(
+    if w.running is None:
+        summary.session_errors.append(f"[crash] {msg} before it ran a test, so some tests may not have run")
+        return False
+    return on_result(
         {
             "nodeid": w.running,
             "path": w.running.split("::")[0],
@@ -741,9 +752,7 @@ class _Fd:
         return self.fd
 
     def close(self) -> None:
-        if self.fd >= 0:
-            os.close(self.fd)
-            self.fd = -1
+        os.close(self.fd)
 
 
 class _Flag:
@@ -826,7 +835,7 @@ class _PipeQueue:
                     raise self.Empty
             head = self._read(4)
             if head is None:
-                return None  # pragma: no cover - the main process is gone
+                return None  # the main process is gone
             body = self._read(_HEADER.unpack(head)[0])
             return None if body is None else self.loads(body)
         finally:
@@ -848,8 +857,8 @@ class _PipeQueue:
             # token is there. Waiting on select alone hung whole runs.
             select.select([self.token[0]], [], [], left)
             try:
-                if os.read(self.token[0], 1):
-                    return True
+                os.read(self.token[0], 1)
+                return True
             except BlockingIOError:
                 pass  # another worker has it
             if deadline is not None and time.monotonic() >= deadline:
@@ -860,7 +869,7 @@ class _PipeQueue:
         while len(buf) < n:
             chunk = os.read(self.r, n - len(buf))
             if not chunk:
-                return None  # pragma: no cover - the main process is gone
+                return None  # the main process is gone
             buf += chunk
         return buf
 
@@ -874,40 +883,33 @@ class _ForkedProcess:
         self.pid = pid
         self.exitcode: int | None = None
 
-    def _reap(self, block: bool) -> None:
+    def _reap(self) -> None:
         if self.exitcode is not None:
             return
         try:
-            pid, status = os.waitpid(self.pid, 0 if block else os.WNOHANG)
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
         except ChildProcessError:  # pragma: no cover - already reaped
             self.exitcode = -1
             return
         if pid:
             self.exitcode = os.waitstatus_to_exitcode(status)
 
-    def join(self, timeout: float | None = None) -> None:
-        if timeout is None:
-            self._reap(True)
-            return
+    def join(self, timeout: float) -> None:
         deadline = time.monotonic() + timeout
         while True:
-            self._reap(False)
+            self._reap()
             if self.exitcode is not None or time.monotonic() >= deadline:
                 return
             time.sleep(0.002)
 
     def is_alive(self) -> bool:
-        self._reap(False)
+        self._reap()
         return self.exitcode is None
 
-    def terminate(self) -> None:  # pragma: no cover - killing a stuck or interrupted worker
+    def terminate(self) -> None:
         import signal
 
-        if self.is_alive():
-            try:
-                os.kill(self.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+        os.kill(self.pid, signal.SIGTERM)
 
 
 class _ForkPool:
@@ -936,22 +938,19 @@ class _ForkPool:
                 os.close(reader)
                 self.tasks.in_worker()
                 self.lane.in_worker()
-                try:
-                    sys.stdin.close()
-                    sys.stdin = open(os.devnull)
-                except OSError:
-                    pass
+                if sys.stdin is not None:  # None when ok was started with stdin closed
+                    with contextlib.suppress(OSError):
+                        sys.stdin.close()
+                sys.stdin = open(os.devnull)
                 _worker_main(*(args[:5] + (_Fd(writer), args[6], running) + args[8:]))
             except KeyboardInterrupt:  # pragma: no cover - Ctrl-C in a forked worker
                 code = 1
-            except BaseException:  # noqa: BLE001 - nothing above this frame may run in a worker  # pragma: no cover - a worker failing outside any test
+            except BaseException:  # noqa: BLE001 - nothing above this frame may run in a worker
                 code = 1
-                try:
+                with contextlib.suppress(BaseException):
                     import traceback
 
                     traceback.print_exc()
-                except BaseException:  # noqa: BLE001
-                    pass
             finally:
                 try:
                     sys.stdout.flush()

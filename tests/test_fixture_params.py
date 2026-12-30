@@ -3,6 +3,7 @@
 import textwrap
 
 import ok
+from ok.fixtures import fixtures_in
 
 from helpers import run_ok, write
 
@@ -571,3 +572,71 @@ def test_scoped_fixture_with_unhashable_params(tmp_path):
     code, out = run_ok(tmp_path, "-n0")
     assert code == 0, out
     assert "4 passed" in out, out
+
+
+def test_two_fixtures_sharing_one_get_the_same_instance(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.fixture(scope="module")
+        @ok.parametrize("n", [1, 2])
+        def base(n):
+            return [n]
+
+        @ok.fixture(scope="module")
+        def left(base): return base
+
+        @ok.fixture(scope="module")
+        def right(base): return base
+
+        @ok.fixture(scope="module")
+        def both(left, right): return left, right
+
+        def test_same(both):
+            assert both[0] is both[1]
+    """})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 0, out
+    assert "2 passed" in out
+
+
+def test_a_wrapped_generator_fixture(tmp_path):
+    # A decorator that keeps the generator function's signature: read through inspect.
+    write(tmp_path, {"test_a.py": """
+        import functools
+        import ok
+
+        log = []
+
+        def logged(func):
+            @functools.wraps(func)
+            def wrapper(*args, **kwargs):
+                log.append("start")
+                yield from func(*args, **kwargs)
+                log.append("stop")
+            return wrapper
+
+        @ok.fixture
+        @logged
+        def value():
+            yield 5
+
+        def test_value(value):
+            assert value == 5 and log == ["start"]
+
+        def test_torn_down():
+            assert log == ["start", "stop"]
+    """})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 0, out
+
+
+def test_reprs_say_what_they_are():
+    assert repr(ok.param(1, "a")) == "param(1, 'a')"
+
+    @ok.fixture(scope="module")
+    def db():
+        return 1
+
+    fixture = fixtures_in({"db": db}, "conftest.py")["db"]
+    assert repr(fixture) == "<fixture db scope=module from conftest.py>"

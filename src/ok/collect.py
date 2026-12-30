@@ -238,7 +238,7 @@ def _expand(ex, item, startup):
         if not callable(func):
             raise TypeError(f"{item.name} is not a function")
     except BaseException as e:  # noqa: BLE001 - reported, like a run reports it
-        if isinstance(e, (KeyboardInterrupt, SystemExit)):
+        if isinstance(e, KeyboardInterrupt):
             raise
         yield "error", _record(item, item.nodeid, None, longrepr=_format_exc(e, "import"))
         return

@@ -1,4 +1,7 @@
+from unittest import mock
+
 import ok
+from ok import checks
 
 from helpers import run_ok, write
 
@@ -255,3 +258,38 @@ def test_a_local_whose_repr_fails_is_still_reported(tmp_path):
     code, out = run_ok(tmp_path, "-n0")
     assert code == 1
     assert "thing = <repr failed: RuntimeError('no repr')>" in out, out
+
+
+def test_ending_twice_is_harmless():
+    # What a test that runs ok in its own process does: the inner run ends the record.
+    checks.end()
+    assert checks.end() == []
+
+
+def test_a_check_with_no_user_code_around_it():
+    # In a thread that runs nothing but ok's own function, there is no line to point at.
+    checks.begin(".")
+    checks._log("from a bare thread", None)
+    assert checks.format_failures(checks.end()) == "check failed: from a bare thread\n1 failed check"
+
+
+def test_a_check_in_code_without_source(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        def test_exec():
+            exec("with ok.check('made up'):\\n    raise ValueError('no source')")
+    """})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 1, out
+    assert "<string>:2 in <module>\n" in out  # no " -> source line" after it
+
+
+def test_a_check_in_a_file_on_another_drive():
+    # Windows has no relative path from one drive to another.
+    checks.begin(".")
+    with mock.patch("os.path.relpath", side_effect=ValueError("path is on mount 'D:'")):
+        with ok.check("elsewhere"):
+            raise ValueError
+    (failure,) = checks.end()
+    assert failure["path"] == __file__

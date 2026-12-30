@@ -111,8 +111,6 @@ def param_ref(name: str, available: dict[str, FixtureDef]) -> tuple[FixtureDef, 
 
 def param_ref_problem(name: str, available: dict[str, FixtureDef]) -> str | None:
     """Why a name that looks like ``fixture__param`` isn't one, or None if it doesn't look like one."""
-    if name in available:
-        return None
     i = name.find("__", 1)
     while i != -1:
         prefix, param = name[:i], name[i + 2 :]
@@ -219,11 +217,8 @@ class FixtureManager:
 
     def _param_value(self, fdef: FixtureDef, arg: str, function_cache: dict[str, Any]) -> Any:
         own = self._fparams.get(fdef.name, {})
-        if arg in own:
-            return own[arg]
-        if arg in function_cache:  # the test's own parametrize gives this name, replacing the fixture's list
-            return function_cache[arg]
-        raise FixtureError(f"fixture {fdef.name!r}: no value for parametrized argument {arg!r}")
+        # Not in own: the test's own parametrize gives this name, replacing the fixture's list.
+        return own[arg] if arg in own else function_cache[arg]
 
     def _param_key(self, fdef: FixtureDef, available, function_cache) -> tuple:
         """Which parametrized values a scoped fixture was set up with, so each value gets its own instance."""
@@ -273,16 +268,7 @@ class FixtureManager:
         if fdef is None:
             ref = param_ref(name, available)
             if ref is not None:  # db__dialect: the value db was parametrized with, read-only
-                owner, param = ref
-                if owner.name in self._given:
-                    raise FixtureError(
-                        f"{name!r} reads a param of fixture {owner.name!r}, but the test replaces "
-                        f"{owner.name!r} with its own parametrize"
-                    )
-                return self._param_value(owner, param, function_cache)
-            problem = param_ref_problem(name, available)
-            if problem:
-                raise FixtureError(problem)
+                return self._param_value(*ref, function_cache)
             known = ", ".join(sorted(available)) or "none"
             raise FixtureError(f"fixture {name!r} not found (available: {known})")
         if fdef.startup:

@@ -1,4 +1,7 @@
-from ok.discover import is_test_file, iter_batches, iter_items, scan_file
+from unittest import mock
+
+import ok
+from ok.discover import Item, is_test_file, iter_batches, iter_items, iter_test_files, scan_file
 
 from helpers import write
 
@@ -217,3 +220,46 @@ def test_a_fixtures_own_params_are_not_followed_as_fixtures(tmp_path):
             pass
     """})
     assert _routed(tmp_path) == {"test_reading": False, "test_lab": True}
+
+
+def test_keyword_filters_batches_too(tmp_path):
+    write(tmp_path, {"test_a.py": "def test_one(): pass\ndef test_two(): pass\n", "test_b.py": "def test_three(): pass\n"})
+    batches = iter_batches([str(tmp_path)], keyword="two", root=str(tmp_path))
+    assert [work.name for work, _ in batches] == ["test_two"]
+
+
+def test_a_missing_path_is_an_error():
+    with ok.raises(FileNotFoundError):
+        list(iter_test_files(["no/such/place"]))
+
+
+def test_a_directory_that_cannot_be_read_is_skipped(tmp_path):
+    # chmod wouldn't stop the read on Windows, or for root.
+    write(tmp_path, {"test_a.py": "def test_a(): pass\n"})
+    with mock.patch("os.scandir", side_effect=PermissionError):
+        assert list(iter_test_files([str(tmp_path)])) == []
+
+
+def test_item_repr_shows_its_id():
+    assert repr(Item("/x/test_a.py", "test_it", 3, "test_a.py")) == "Item('test_a.py::test_it')"
+
+
+def test_a_resource_is_seen_past_unusual_signatures(tmp_path):
+    # Discovery reads arguments from the source, with the executor's rules:
+    # names given as a list, and defaults that reach into positional-only arguments.
+    write(tmp_path, {
+        "conftest.py": "import ok\n\n@ok.fixture(resource='db')\ndef db(): return 1\n",
+        "test_a.py": """
+            import ok
+
+            @ok.fixture
+            @ok.parametrize(["size"], [1])
+            def table(size, db): return size
+
+            def test_uses(table): pass
+
+            def test_defaults(a=1, /, db=2): assert (a, db) == (1, 2)
+        """,
+    })
+    routed = {work.name: uses for work, uses in iter_batches([str(tmp_path)], root=str(tmp_path))}
+    assert routed == {"test_uses": True, "test_defaults": False}

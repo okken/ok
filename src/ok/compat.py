@@ -343,16 +343,15 @@ def _outcome_kind(exc: BaseException) -> str | None:
     """Map pytest's (and ok's) control-flow exceptions to an outcome."""
     if isinstance(exc, OkSkipped):
         return SKIPPED
-    mod = sys.modules.get("_pytest.outcomes")
-    if mod is not None:
-        if isinstance(exc, mod.XFailed):
-            return XFAILED
-        if isinstance(exc, mod.Skipped):
-            return SKIPPED
-        if isinstance(exc, mod.Failed):
-            return FAILED
-        if isinstance(exc, mod.Exit):
-            return "exit"
+    mod = _pytest_outcomes()
+    if isinstance(exc, mod.XFailed):
+        return XFAILED
+    if isinstance(exc, mod.Skipped):
+        return SKIPPED
+    if isinstance(exc, mod.Failed):
+        return FAILED
+    if isinstance(exc, mod.Exit):
+        return "exit"
     return None
 
 
@@ -445,21 +444,14 @@ def fixtures_in(namespace: dict[str, Any], origin: str, in_class: bool = False) 
     for attr, obj in list(namespace.items()):
         if isinstance(obj, (int, str, float, bytes, tuple, list, dict, set, ModuleType)) or obj is None:
             continue
-        marker = _attr(obj, "_fixture_function_marker")  # pytest >= 8.4
-        if marker is not None and _attr(obj, "_get_wrapped_function") is not None:
-            func = obj._get_wrapped_function()
-            name = marker.name or _attr(obj, "name") or attr
-        else:
-            marker = _attr(obj, "_pytestfixturefunction")  # older pytest
-            if marker is not None:
-                func = obj
-                name = marker.name or getattr(obj, "__name__", attr)
-            else:
-                spec = _attr(obj, "__ok_fixture__")  # ok's own @ok.fixture
-                if spec is None or not callable(obj):
-                    continue
+        marker = _attr(obj, "_fixture_function_marker")
+        if marker is None or _attr(obj, "_get_wrapped_function") is None:
+            spec = _attr(obj, "__ok_fixture__")  # ok's own @ok.fixture
+            if spec is not None and callable(obj):
                 found.append(Fix(spec.name, obj, spec.scope, origin=origin, in_class=in_class))
-                continue
+            continue
+        func = obj._get_wrapped_function()
+        name = marker.name or _attr(obj, "name") or attr
         found.append(
             Fix(
                 name,
@@ -502,10 +494,7 @@ class FixtureLookup:
         if not chain:
             return None
         if below is not None and below.name == name:
-            try:
-                i = chain.index(below)
-            except ValueError:
-                return chain[-1]
+            i = chain.index(below)
             return chain[i - 1] if i > 0 else None
         return chain[-1]
 
@@ -969,22 +958,18 @@ class CompatFixtureManager:
         active.finalizers.append(finalizer)
         self.stacks[scope].append(active)
 
-    def finish(self, scope: str, keep=None) -> list[BaseException]:
-        """Tear down a scope's fixtures, newest first. ``keep(active)`` spares some."""
+    def finish(self, scope: str) -> list[BaseException]:
+        """Tear down a scope's fixtures, newest first."""
         errors: list[BaseException] = []
         stack = self.stacks[scope]
-        remaining = []
         for active in reversed(stack):
-            if keep is not None and active.key[0] != "finalizer" and keep(active):
-                remaining.append(active)
-                continue
             for fin in reversed(active.finalizers):
                 try:
                     fin()
                 except BaseException as e:  # noqa: BLE001
                     errors.append(e)
             self.cache.pop(active.key, None)
-        stack[:] = list(reversed(remaining))
+        stack.clear()
         return errors
 
     def finish_all(self) -> list[BaseException]:
@@ -1297,7 +1282,7 @@ class CompatExecutor(Executor):
             lookup.add(fixtures_in(vars(module), path))
             ctx = _FileContext(path, module, lookup, _norm_marks(_attr(module, "pytestmark")))
         except BaseException as e:  # noqa: BLE001 - reported for each test of the file
-            if isinstance(e, (KeyboardInterrupt, SystemExit)):
+            if isinstance(e, KeyboardInterrupt):
                 raise
             ctx = _FileContext(path, None, lookup, [], error=e)
         self._contexts[path] = ctx
@@ -1392,7 +1377,7 @@ class CompatExecutor(Executor):
             closure = lookup.closure(autouse + initial, direct)
             cases = self._cases(func, nodeid, marks, lookup, closure, direct)
         except BaseException as e:  # noqa: BLE001
-            if isinstance(e, (KeyboardInterrupt, SystemExit)):
+            if isinstance(e, KeyboardInterrupt):
                 raise
             kind = _outcome_kind(e)
             yield self._result(nodeid, item, SKIPPED if kind == SKIPPED else ERROR, start, longrepr=_format_exc(e, "collect"))
@@ -1439,7 +1424,7 @@ class CompatExecutor(Executor):
             from _pytest.mark.structures import HIDDEN_PARAM
 
             kw = dict(argnames=argnames, parametersets=parametersets, idfn=idfn, ids=ids, config=self.config, nodeid=nodeid)
-            if "func_name" in getattr(IdMaker, "__slots__", ()):  # pytest < 9
+            if "func_name" in getattr(IdMaker, "__slots__", ()):  # pragma: no cover - pytest 8.4; we test on the newest
                 kw["func_name"] = getattr(func, "__name__", None)
             idlist = IdMaker(**kw).make_unique_parameterset_ids()
             new = []
@@ -1527,8 +1512,11 @@ class CompatExecutor(Executor):
         instance = None
         node = Node(nodeid, nodeid.split("::")[-1], name, func, cls, ctx.module, item.path, all_marks, self.config, case)
         with _maybe_capture(self.capture, out), self._warnings(all_marks):
-            skip = self._skip_reason(node, all_marks, ctx)
-            xfail = self._xfail(node, all_marks, ctx)
+            try:
+                skip = self._skip_reason(node, all_marks, ctx)
+                xfail = self._xfail(node, all_marks, ctx) if skip is None else None
+            except Exception as e:  # noqa: BLE001 - a skipif or xfail condition that fails
+                return self._result(nodeid, item, ERROR, start, longrepr=_format_exc(e, "setup"), output=out.getvalue())
             if skip is not None:
                 return self._result(nodeid, item, SKIPPED, start, longrepr=skip, output=out.getvalue())
             if xfail is not None and not xfail["run"]:
@@ -1547,14 +1535,14 @@ class CompatExecutor(Executor):
                         run.get(n)
                 kwargs = {a: run.get(a) for a in argnames}
             except BaseException as e:  # noqa: BLE001
-                if isinstance(e, (KeyboardInterrupt, SystemExit)):
+                if isinstance(e, KeyboardInterrupt):
                     raise
                 outcome, longrepr, exc_info = self._setup_outcome(e)
             if outcome == PASSED:
                 try:
                     self._invoke(bound, kwargs, run, closure, node)
                 except BaseException as e:  # noqa: BLE001
-                    if isinstance(e, (KeyboardInterrupt, SystemExit)):
+                    if isinstance(e, KeyboardInterrupt):
                         raise
                     exc_info = e
                     kind = _outcome_kind(e)
@@ -1611,8 +1599,7 @@ class CompatExecutor(Executor):
             import platform
 
             namespace = {"os": _os, "sys": sys, "platform": platform, "config": self.config}
-            if ctx.module is not None:
-                namespace.update(vars(ctx.module))
+            namespace.update(vars(ctx.module))
             return bool(eval(cond, namespace))  # noqa: S307 - pytest does the same
         return bool(cond)
 
@@ -1701,12 +1688,11 @@ _BLOCKS = (ast.If, ast.Try, ast.TryStar, ast.With, ast.AsyncWith, ast.For, ast.A
 def _scan(path: str, func_prefixes, class_prefixes) -> tuple[list[tuple[str, int, bool]], bool, _Marked | None]:
     """Tests (functions and classes) in a file, whether it may use a module/class fixture,
     and the marks that may be an ``xdist_group`` (None if there are none)."""
-    with open(path, "rb") as f:
-        source = f.read()
     try:
-        tree = ast.parse(source, filename=path)
-    except SyntaxError as e:
-        return [("<module>", e.lineno or 1, False)], False, None
+        with open(path, "rb") as f:
+            tree = ast.parse(f.read(), filename=path)
+    except (OSError, SyntaxError) as e:  # reported when the file is imported
+        return [("<module>", getattr(e, "lineno", None) or 1, False)], False, None
     found: list[tuple[str, int, bool]] = []
     high_scope = False
     marked = _Marked()

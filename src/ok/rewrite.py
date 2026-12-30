@@ -68,10 +68,7 @@ class RewritingLoader(importlib.machinery.SourceFileLoader):
 
     def get_code(self, fullname: str):
         path = self.get_filename(fullname)
-        try:
-            st = os.stat(path)
-        except OSError:
-            return super().get_code(fullname)
+        st = os.stat(path)
         pyc = _cache_path(path)
         code = _read_pyc(pyc, st)
         if code is not None:
@@ -308,8 +305,6 @@ class _AssertRewriter:
         return res, ref, (("r", ref),)
 
     def visit_Name(self, node: ast.Name):
-        if not isinstance(node.ctx, ast.Load):
-            return self.generic(node)
         return node, ("n", node.id), (("name", node.id),)
 
     def visit_Constant(self, node: ast.Constant):
@@ -317,8 +312,6 @@ class _AssertRewriter:
         return node, ref, (("r", ref),)  # repr'd on failure only
 
     def visit_Attribute(self, node: ast.Attribute):
-        if not isinstance(node.ctx, ast.Load):
-            return self.generic(node)
         value, _, value_expl = self.visit(node.value)
         res, ref = self.assign(ast.Attribute(value, node.attr, ast.Load()))
         r = ("r", ref)
@@ -510,7 +503,7 @@ def _render(items, local_ns, global_ns):
             _, sep, counter, alternatives = item
             n = local_ns.get(counter, global_ns.get(counter, 1))
             yield sep.join("".join(_render(a, local_ns, global_ns)) for a in alternatives[:n])
-        elif kind == "last":
+        else:  # last
             _, counter, alternatives = item
             n = local_ns.get(counter, global_ns.get(counter, 1))
             yield "".join(_render(alternatives[n - 1], local_ns, global_ns))

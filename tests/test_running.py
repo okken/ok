@@ -2,7 +2,7 @@ import textwrap
 
 import ok
 
-from helpers import run_ok, write
+from helpers import clean_env, run_ok, write
 
 MODES = ["-n0", "-n2"]
 
@@ -471,3 +471,324 @@ def test_windows_pipe_end_after_last_message_is_eof():
     inbox = _Inbox(Conn([], BrokenPipeError()))
     assert inbox._read_connection() == []
     assert inbox.eof
+
+
+# -- a test that tries to leave must not take other tests, or the exit code, with it --
+
+
+@ok.parametrize("mode", MODES)
+def test_sys_exit_in_a_test_is_a_failure(tmp_path, mode):
+    # On a worker this used to lose the test and those after it, and exit 0.
+    write(tmp_path, {"test_a.py": """
+        import sys
+
+        def test_before(): pass
+
+        def test_exit():
+            sys.exit(0)
+
+        def test_after(): pass
+    """})
+    code, out = run_ok(tmp_path, mode)
+    assert code == 1, out
+    assert "SystemExit: 0" in out
+    assert "1 failed, 2 passed" in out
+
+
+@ok.parametrize("mode", MODES)
+def test_keyboard_interrupt_in_a_test_stops_the_run(tmp_path, mode):
+    write(tmp_path, {"test_a.py": """
+        def test_stop():
+            raise KeyboardInterrupt
+    """})
+    code, out = run_ok(tmp_path, mode)
+    assert code == 2, out
+    assert "interrupted: no tests ran" in out
+
+
+def test_keyboard_interrupt_in_a_condition_stops_the_run(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        def stop():
+            raise KeyboardInterrupt
+
+        @ok.only_if(stop)
+        def test_a(): pass
+    """})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 2, out
+
+
+def test_an_error_in_ok_on_a_worker_is_not_a_clean_run(tmp_path):
+    # Stands in for a bug in ok: a test's result can't be made.
+    write(tmp_path, {
+        "conftest.py": """
+            from ok.execute import Executor
+
+            def broken(*args, **kwargs):
+                raise RuntimeError("a bug in ok")
+
+            Executor._result = broken
+        """,
+        "test_a.py": "def test_a(): pass\n",
+    })
+    code, out = run_ok(tmp_path, "-n1")
+    assert code == 1, out
+    assert "[worker] ok itself failed" in out
+    assert "RuntimeError: a bug in ok" in out
+
+
+def test_workers_start_with_stdin_closed(tmp_path):
+    # As under some daemons. Every worker died at once and was replaced, forever.
+    import os
+    import subprocess
+    import sys
+
+    if os.name == "nt":
+        ok.skip("forked workers are Linux and macOS only")
+    write(tmp_path, {"test_a.py": "def test_a(): pass\n"})
+    close_and_run = "import os, sys; os.close(0); os.execv(sys.executable, [sys.executable, '-m', 'ok', '-n2'])"
+    proc = subprocess.run(
+        [sys.executable, "-c", close_and_run], cwd=tmp_path, capture_output=True, text=True, timeout=30, env=clean_env(),
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "1 passed" in proc.stdout
+
+
+def test_an_interrupted_run_does_not_wait_for_a_long_test(tmp_path):
+    import time
+
+    write(tmp_path, {"test_a.py": """
+        import pathlib
+        import time
+
+        started = pathlib.Path(__file__).with_name("started")
+
+        def test_long():
+            started.touch()
+            time.sleep(50)
+
+        def test_stop():
+            while not started.exists():
+                time.sleep(0.01)
+            raise KeyboardInterrupt
+    """})
+    t0 = time.monotonic()
+    code, out = run_ok(tmp_path, "-n2")
+    assert code == 2, out
+    assert time.monotonic() - t0 < 30
+
+
+def test_an_interrupted_run_tears_down_on_the_workers(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import pathlib
+        import ok
+
+        @ok.fixture(scope="session")
+        def server():
+            yield
+            pathlib.Path(__file__).with_name("stopped").touch()
+
+        def test_stop(server):
+            raise KeyboardInterrupt
+    """})
+    code, out = run_ok(tmp_path, "-n2")
+    assert code == 2, out
+    assert (tmp_path / "stopped").exists()
+
+
+def test_exitfirst_stops_inside_a_kept_together_file(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import pathlib
+        import time
+        import ok
+
+        @ok.fixture(scope="module")
+        def shared(): pass
+
+        def test_fails(shared): assert False
+
+        def test_slow(shared): time.sleep(1)  # long enough for the main process to say stop
+
+        def test_never(shared): pathlib.Path(__file__).with_name("ran").touch()
+    """})
+    code, out = run_ok(tmp_path, "-n2", "-x")
+    assert code == 1, out
+    assert not (tmp_path / "ran").exists()
+
+
+def test_exitfirst_stops_after_a_crash(tmp_path):
+    write(tmp_path, {"test_a.py": "import os\n\ndef test_crash(): os._exit(3)\n\ndef test_after(): pass\n"})
+    code, out = run_ok(tmp_path, "-n1", "-x")
+    assert code == 1, out
+    assert "\n1 error in" in out
+
+
+def test_a_message_that_arrives_in_pieces():
+    import os
+
+    from ok.runner import _Fd, _Inbox, _Sender
+
+    if os.name == "nt":
+        ok.skip("forked workers are Linux and macOS only")
+    r, w = os.pipe()
+    _Sender(_Fd(w)).send(("result", "x" * 100))
+    whole = os.read(r, 1000)
+    inbox = _Inbox(_Fd(r))
+    os.write(w, whole[:50])
+    assert inbox.read() == []
+    os.write(w, whole[50:])
+    assert inbox.read() == [("result", "x" * 100)]
+
+
+def test_watching_for_room_in_a_full_queue():
+    import os
+
+    from ok.runner import _PipeQueue, _Waiter
+
+    if os.name == "nt":
+        ok.skip("forked workers are Linux and macOS only")
+    q, waiter = _PipeQueue(shared=False), _Waiter()
+    waiter.want_write(q, "flush")
+    assert waiter.wait(0) == ["flush"]
+    waiter.want_write(q, "flush")  # already watching
+    assert waiter.wait(0) == ["flush"]
+    waiter.want_write(q, None)
+    assert waiter.wait(0) == []
+    waiter.close()
+
+
+# -- what a failure and a dropped test say --
+
+
+def test_a_local_whose_repr_fails(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        class Broken:
+            def __repr__(self):
+                raise ValueError("no repr")
+
+        def test_a():
+            thing = Broken()
+            assert not thing
+    """})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 1, out
+    assert "thing = <repr failed: ValueError('no repr')>" in out
+
+
+def test_a_condition_without_source(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.only_if(eval("lambda: False"))
+        def test_a(): pass
+    """})
+    code, out = run_ok(tmp_path, "-n0", "-v")
+    assert "test_a DESELECTED (its condition is false)" in out
+
+
+@ok.parametrize("line, text", [
+    ("@ok.only_if(lambda x: x > 1)", "lambda x: x > 1"),
+    ("@ok.only_if(lambda a, b: f(a, b), reason='no')", "lambda a, b: f(a, b)"),
+    ("enough = lambda n: n > 1\n", "lambda n: n > 1"),
+    ("@ok.only_if(enough)", ""),
+])
+def test_the_lambda_in_a_line(line, text):
+    from ok.execute import _lambda_text
+
+    assert _lambda_text(line) == text
+
+
+# -- when ok's own parts fail --
+
+
+def run_patched(directory, patch, *args):
+    """Run ok in a new process after ``patch``, code that stands in for something going wrong."""
+    import subprocess
+    import sys
+
+    program = f"from ok import runner\n{textwrap.dedent(patch)}\nfrom ok.cli import main\nraise SystemExit(main())"
+    proc = subprocess.run(
+        [sys.executable, "-c", program, *args], cwd=directory, capture_output=True, text=True, timeout=30, env=clean_env(),
+    )
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def test_workers_that_die_at_startup_are_not_replaced_forever(tmp_path):
+    import os
+
+    if os.name == "nt":
+        ok.skip("spawned workers don't inherit the patch")
+    write(tmp_path, {"test_a.py": "def test_a(): pass\n"})
+    code, out = run_patched(tmp_path, """
+        def broken(*args, **kwargs):
+            raise RuntimeError("no worker today")
+
+        runner._executor = broken
+    """, "-n2")
+    assert code == 1, out
+    assert out.count("died (exit code 1) before it ran a test") == 2, out
+    assert "RuntimeError: no worker today" in out  # the workers' own tracebacks
+
+
+def test_an_error_in_discovery_is_raised_once_the_workers_stop(tmp_path):
+    write(tmp_path, {"test_a.py": "def test_a(): pass\n"})
+    code, out = run_patched(tmp_path, """
+        def broken(opts):
+            raise RuntimeError("lost the map")
+            yield
+
+        runner._batches = broken
+    """, "-n2")
+    assert code == 1, out
+    assert "RuntimeError: lost the map" in out
+
+
+@ok.parametrize("args", [["-n0"], ["-n2"], ["--collect-only"], ["--pytest-compat", "-n0"]])
+def test_a_test_file_that_cannot_be_read(tmp_path, args):
+    import importlib.util
+    import os
+
+    if "--pytest-compat" in args and importlib.util.find_spec("pytest") is None:
+        ok.skip("pytest is not installed")
+    write(tmp_path, {"test_a.py": "def test_a(): pass\n", "test_b.py": "def test_b(): pass\n"})
+    (tmp_path / "test_a.py").chmod(0)
+    if os.access(tmp_path / "test_a.py", os.R_OK):
+        ok.skip("nothing is unreadable here (Windows, or running as root)")
+    code, out = run_ok(tmp_path, *args)
+    assert code == 1, out
+    assert "PermissionError" in out and "1 error" in out
+    assert "1 passed" in out or "1 test collected" in out  # test_b
+
+
+def test_a_worker_stops_when_the_main_process_is_gone():
+    import os
+
+    from ok.runner import _PipeQueue
+
+    if os.name == "nt":
+        ok.skip("forked workers are Linux and macOS only")
+    q = _PipeQueue(shared=True)
+    q.put("work")
+    os.write(q.w, b"\xff\x00\x00\x00half a mess")  # it died while writing
+    os.close(q.w)
+    assert q.get() == "work"
+    assert q.get() is None
+    assert q.get() is None  # nothing left at all
+
+
+def test_thousands_of_cases_by_id(tmp_path):
+    # Their ids travel in one message, too big for the queue's pipe to take at once.
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.parametrize("n", range(4000))
+        def test_n(n): pass
+    """})
+    ids = [f"test_a.py::test_n[{n}]" for n in range(0, 4000, 2)]
+    long_ids = [f"test_a.py::test_n[{'x' * 90}{n}]" for n in range(1000)]  # no such cases
+    (tmp_path / "ids.txt").write_text("\n".join(ids + long_ids))
+    code, out = run_ok(tmp_path, "-n2", "@ids.txt")
+    assert code == 1, out[-500:]
+    assert "1000 errors, 2000 passed" in out, out[-500:]

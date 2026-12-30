@@ -4,8 +4,10 @@ import json
 import os
 import subprocess
 import sys
+from unittest import mock
 
 import ok
+from ok.cli import _exit_now
 
 from helpers import clean_env, run_ok, write
 
@@ -514,3 +516,118 @@ def test_no_cache_files_with_dont_write_bytecode(tmp_path):
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert not list(tmp_path.rglob("*.ok-list*.json"))
+
+
+def test_listing_a_file_that_exits(tmp_path):
+    write(tmp_path, {"test_a.py": "import sys\nsys.exit(0)\ndef test_a(): pass\n", "test_b.py": "def test_b(): pass\n"})
+    code, out = run_ok(tmp_path, "--collect-only")
+    assert code == 1, out
+    assert "SystemExit: 0" in out
+    assert "test_b.py::test_b" in out
+
+
+def test_listing_a_file_that_is_interrupted(tmp_path):
+    write(tmp_path, {"test_a.py": "raise KeyboardInterrupt\ndef test_a(): pass\n"})
+    code, out = run_ok(tmp_path, "--collect-only")
+    assert code != 0, out
+    assert "KeyboardInterrupt" in out
+
+
+def test_ids_with_the_whole_test_or_one_case(tmp_path):
+    write(tmp_path, SUITE)
+    # A test asked for whole stays whole, whatever case ids name it too.
+    ids = ["test_a.py::test_n", "test_a.py::test_n[pg-1]", "test_a.py::test_pass"]
+    code, events, err = ok_json(tmp_path, "--co", *ids)
+    assert code == 0, err
+    names = [e["id"] for e in by_event(events, "collected")]
+    assert len([n for n in names if n.startswith("test_a.py::test_n[")]) == 6, names
+    code, events, err = ok_json(tmp_path, "--co", "-k", "pass", *ids)
+    assert [e["id"] for e in by_event(events, "collected")] == ["test_a.py::test_pass"]
+
+
+def test_listing_a_condition_that_fails(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.only_if(lambda: 1 / 0)
+        def test_a(): pass
+    """})
+    code, events, err = ok_json(tmp_path, "--co")
+    assert code == 1, err
+    (error,) = by_event(events, "error")
+    assert error["id"] == "test_a.py::test_a" and "ZeroDivisionError" in error["message"]
+
+
+def test_listing_json_reports_a_failed_startup(tmp_path):
+    write(tmp_path, {
+        "conftest.py": "import ok\n\n@ok.startup\ndef broken():\n    raise ValueError('no instrument')\n",
+        "test_a.py": "def test_a(): pass\n",
+    })
+    code, events, err = ok_json(tmp_path, "--co")
+    assert code == 1, err
+    (error,) = by_event(events, "error")
+    assert error["id"] is None and "no instrument" in error["message"]
+
+
+def test_json_says_where_checks_and_errors_are(tmp_path):
+    write(tmp_path, {
+        "helper.py": "def boom():\n    raise ValueError('in a helper')\n",
+        "test_a.py": """
+            import ok
+            from helper import boom
+
+            def test_only_checks():
+                with ok.check("soft"):
+                    assert 1 == 2
+
+            def test_in_a_helper():
+                boom()
+
+            def test_missing_fixture(nope):
+                pass
+        """,
+        "conftest.py": "import ok\nfrom helper import boom\n\n@ok.fixture\ndef broken():\n    boom()\n",
+        "test_b.py": "def test_in_a_fixture(broken): pass\n",
+    })
+    code, events, err = ok_json(tmp_path, "-n0")
+    assert code == 1, err
+    failures = {e["name"]: e["failures"] for e in by_event(events, "result")}
+    assert len(failures["test_only_checks"]) == 1  # no second entry for an exception there wasn't
+    # The deepest frame in the test's own file, else the deepest one there is.
+    assert [(f["path"], f["line"]) for f in failures["test_in_a_helper"]] == [("test_a.py", 10)]
+    assert [(f["path"], f["line"]) for f in failures["test_in_a_fixture"]] == [("helper.py", 2)]
+    assert [(f["path"], f["line"]) for f in failures["test_missing_fixture"]] == [(None, None)]
+
+
+def test_listing_works_where_the_cache_cannot_be_written(tmp_path):
+    write(tmp_path, CACHED_SUITE)
+    (tmp_path / "__pycache__").write_text("a file, so no cache can go in it")
+    code, events = listed(tmp_path)
+    assert code == 0 and len(by_event(events, "collected")) == 3
+
+
+def test_a_cache_entry_outlives_a_deleted_helper(tmp_path):
+    write(tmp_path, CACHED_SUITE)
+    listed(tmp_path)
+    (tmp_path / "helpers.py").unlink()
+    code, events = listed(tmp_path)
+    assert code == 1 and by_event(events, "error")  # stale: imported again, which now fails
+
+
+def test_listing_when_called_from_python(tmp_path):
+    # As a program ok leaves early with os._exit; called from Python it returns the code.
+    write(tmp_path, {"test_a.py": "def test_a(): pass\n"})
+    program = "from ok.cli import main\ncode = main(['--collect-only'])\nprint('returned', code)"
+    proc = subprocess.run(
+        [sys.executable, "-c", program], cwd=tmp_path, capture_output=True, text=True, timeout=60, env=clean_env(),
+    )
+    assert "returned 0" in proc.stdout, proc.stdout + proc.stderr
+
+
+def test_leaving_early_with_stdout_gone():
+    # What is left when the reader of a pipe (head, say) has closed it.
+    gone = mock.Mock()
+    gone.flush.side_effect = BrokenPipeError
+    with mock.patch("sys.stdout", gone), mock.patch("os._exit") as leave:
+        _exit_now(3)
+    leave.assert_called_once_with(3)

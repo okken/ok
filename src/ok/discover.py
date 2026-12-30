@@ -153,13 +153,12 @@ class _FileInfo:
 
 def _scan(path: str) -> _FileInfo:
     """Parse a file once: its top-level tests, its fixtures, and whether it may define a module fixture."""
-    with open(path, "rb") as f:
-        source = f.read()
     try:
-        tree = ast.parse(source, filename=path)
-    except SyntaxError as e:
+        with open(path, "rb") as f:
+            tree = ast.parse(f.read(), filename=path)
+    except (OSError, SyntaxError) as e:
         # Let the worker hit the error on import, so it is reported like any other.
-        return _FileInfo([_Test("<module>", e.lineno or 1, None, ())])
+        return _FileInfo([_Test("<module>", getattr(e, "lineno", None) or 1, None, ())])
     tests = []
     fixtures = {}
     has_module_fixture = False

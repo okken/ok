@@ -1,4 +1,6 @@
 import os
+import sys
+from unittest import mock
 
 import ok
 
@@ -217,6 +219,13 @@ SAME_AS_PYTEST = {
         "    def __eq__(self, o):\n        return False\n"
         "def test_it():\n    b = B()\n    assert b == 1\n"
     ),
+    "set_only_left": "def test_it():\n    assert {1, 2} == {1}\n",
+    "set_only_right": "def test_it():\n    assert {1} == {1, 2}\n",
+    "dict_only_right": "def test_it():\n    assert {'a': 1} == {'a': 1, 'b': 2}\n",
+    "equal_text_that_says_no": (
+        "class S(str):\n    def __eq__(self, o):\n        return False\n"
+        "def test_it():\n    assert S('spam') == 'spam'\n"
+    ),
     "message_not_a_string": "def test_it():\n    assert 1 == 2, {'why': 'x'}\n",
     "message_two_lines": "def test_it():\n    assert 1 == 2, 'line one\\nline two'\n",
     "method_call": "class O:\n    def m(self):\n        return 0\ndef test_it():\n    o = O()\n    assert o.m()\n",
@@ -268,3 +277,117 @@ def test_messages_match_pytest(tmp_path):
         pytest_msg = theirs[f"test_{name}"].removeprefix("AssertionError: ")
         with check(name):
             assert same_shape(ours) == same_shape(pytest_msg)
+
+
+# -- odd values and sources --
+
+
+def test_a_module_that_only_mentions_assert():
+    tree = rewrite.ast.parse("# assert nothing\nx = 1\n")
+    rewrite.rewrite_tree(tree)
+    assert [type(node).__name__ for node in tree.body] == ["Assign"]  # no helper import added
+
+
+def test_a_module_that_starts_with_a_constant():
+    assert _message("...\ndef test_it():\n    x = 1\n    assert x == 2\n") == "assert 1 == 2"
+
+
+def test_a_list_that_says_it_differs_from_its_twin():
+    source = "class L(list):\n    def __eq__(self, o):\n        return False\ndef test_it():\n    assert L([1]) == L([1])\n"
+    assert _message(source).startswith("assert [1] == [1]")
+
+
+def test_an_error_while_explaining_leaves_the_plain_message():
+    source = (
+        "class L(list):\n    def __eq__(self, o):\n        return False\n"
+        "    def __iter__(self):\n        raise ValueError\n"
+        "def test_it():\n    assert L([1]) == L([2])\n"
+    )
+    assert _message(source).startswith("assert [1] == [2]")
+
+
+def test_a_global_whose_attributes_raise():
+    # A proxy with nothing behind it, like flask.request outside a request.
+    source = (
+        "class Proxy:\n    def __getattr__(self, name):\n        raise RuntimeError('no request')\n"
+        "    def __bool__(self):\n        return False\n    def __repr__(self):\n        return '<proxy>'\n"
+        "proxy = Proxy()\ndef test_it():\n    assert proxy\n"
+    )
+    assert _message(source) == "assert <proxy>"
+
+
+def test_a_repr_that_fails_with_an_error_that_cannot_be_shown():
+    source = (
+        "class E(Exception):\n    def __repr__(self):\n        raise ValueError('nope')\n"
+        "class B:\n    def __repr__(self):\n        raise E\n"
+        "def test_it():\n    assert B() == 1\n"
+    )
+    assert "<[unpresentable exception (E) raised in repr()] B object at" in _message(source)
+
+
+def test_an_explanation_with_a_stray_newline():
+    assert rewrite.format_explanation("assert a\nb") == "assert a\\nb"
+
+
+# -- the cached code --
+
+
+def _fails_as_expected(tmp_path, **env):
+    code, out = run_ok(tmp_path, "-n0", "--assert", "rewrite", env=env)
+    assert code == 1, out
+    assert "assert 3 == 4" in out
+
+
+THREE_IS_FOUR = {"test_a.py": "def test_a():\n    x = 3\n    assert x == 4\n"}
+
+
+def test_a_damaged_cache_file_is_replaced(tmp_path):
+    write(tmp_path, THREE_IS_FOUR)
+    _fails_as_expected(tmp_path)
+    (pyc,) = (tmp_path / "__pycache__").glob("test_a.*ok*.pyc")
+    whole = pyc.read_bytes()
+    pyc.write_bytes(whole[:20])  # right header, code cut short
+    _fails_as_expected(tmp_path)
+    assert len(pyc.read_bytes()) == len(whole)
+
+
+def test_no_cache_file_when_python_writes_none(tmp_path):
+    write(tmp_path, THREE_IS_FOUR)
+    _fails_as_expected(tmp_path, PYTHONDONTWRITEBYTECODE="1")
+    assert not (tmp_path / "__pycache__").exists()
+
+
+def test_rewriting_works_where_the_cache_cannot_be_written(tmp_path):
+    write(tmp_path, THREE_IS_FOUR)
+    (tmp_path / "__pycache__").write_text("a file, so no cache can go in it")
+    _fails_as_expected(tmp_path)
+
+
+# -- which imports are rewritten --
+
+
+def test_finder_leaves_other_modules_alone(tmp_path):
+    write(tmp_path, {"mine/test_here.py": "", "other/test_there.py": "", "mine/test_folder/data.txt": ""})
+    finder = rewrite.RewriteFinder(str(tmp_path / "mine"))
+    mine, other = [str(tmp_path / "mine")], [str(tmp_path / "other")]
+    assert isinstance(finder.find_spec("test_here", mine).loader, rewrite.RewritingLoader)
+    assert finder.find_spec("json") is None  # not named like a test
+    assert finder.find_spec("test_nowhere", mine) is None
+    assert finder.find_spec("test_folder", mine) is None  # a directory, with no source to rewrite
+    assert finder.find_spec("test_there", other) is None  # outside the root
+
+
+def test_the_finder_goes_in_once(tmp_path):
+    with mock.patch.object(rewrite, "_installed", None), mock.patch.object(sys, "meta_path", list(sys.meta_path)):
+        before = len(sys.meta_path)
+        first = rewrite.install(str(tmp_path))
+        assert rewrite.install(str(tmp_path)) is first
+        assert len(sys.meta_path) == before + 1
+
+
+def test_a_file_not_named_like_a_test_is_left_alone(tmp_path):
+    write(tmp_path, {"checks.py": "def test_a():\n    x = 3\n    assert x == 4\n"})
+    code, out = run_ok(tmp_path, "-n0", "--assert", "rewrite", "checks.py")
+    assert code == 1, out
+    assert "assert 3 == 4" not in out
+    assert "x = 3" in out  # plain assert: the locals

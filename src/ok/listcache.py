@@ -58,13 +58,8 @@ def _ok_stamp() -> list:
     """Changes whenever ok's own code does, so a new ok never reads an old ok's entries."""
     from ok import __version__
 
-    newest = 0
-    for name in os.listdir(_OK_DIR):
-        if name.endswith(".py"):
-            stamp = _stamp(os.path.join(_OK_DIR, name))
-            if stamp:
-                newest = max(newest, stamp[1])
-    return [__version__, newest]
+    stamps = [_stamp(os.path.join(_OK_DIR, name)) for name in os.listdir(_OK_DIR) if name.endswith(".py")]
+    return [__version__, max(stamp[1] for stamp in stamps if stamp)]
 
 
 class ListCache:
@@ -120,12 +115,9 @@ class ListCache:
         """Where installed packages live: modules there aren't the project's own."""
         import sysconfig
 
+        paths = sysconfig.get_paths()
         dirs = {sys.prefix, sys.base_prefix, sys.exec_prefix}
-        for name in ("purelib", "platlib", "stdlib", "platstdlib"):
-            try:
-                dirs.add(sysconfig.get_paths()[name])
-            except KeyError:
-                pass
+        dirs |= {paths.get(name) for name in ("purelib", "platlib", "stdlib", "platstdlib")}
         return tuple(os.path.abspath(d) + os.sep for d in dirs if d)
 
     def _project_modules(self) -> set[str]:
