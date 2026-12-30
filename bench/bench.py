@@ -2,8 +2,8 @@
 
 Three jobs, all run from a checkout of ok:
 
-    python bench/bench.py table             # README speed table, printed
-    python bench/bench.py table --write     # ...and written into README.md
+    python bench/bench.py table             # speed table for docs/performance.md, printed
+    python bench/bench.py table --write     # ...and written into docs/performance.md
     python bench/bench.py check             # fail if ok is slower than pytest
     python bench/bench.py check --against HEAD~3 --max-slowdown 10
                                             # ...or more than 10% slower than HEAD~3
@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 SRC = os.path.join(REPO, "src")
-README = os.path.join(REPO, "README.md")
+TABLE_FILE = os.path.join(REPO, "docs", "performance.md")
 TABLE_START = "<!-- bench:table:start -->"
 TABLE_END = "<!-- bench:table:end -->"
 
@@ -262,14 +262,14 @@ def readme_table(results: dict, labels: list[str], runs: int) -> str:
     return intro + "\n\n" + "\n".join(rows)
 
 
-def write_readme(table: str) -> None:
-    with open(README) as f:
+def write_table(table: str) -> None:
+    with open(TABLE_FILE) as f:
         text = f.read()
     pattern = re.compile(re.escape(TABLE_START) + r".*?" + re.escape(TABLE_END), re.S)
     if not pattern.search(text):
-        raise SystemExit(f"bench: README.md has no {TABLE_START} ... {TABLE_END} markers")
+        raise SystemExit(f"bench: docs/performance.md has no {TABLE_START} ... {TABLE_END} markers")
     text = pattern.sub(lambda _: f"{TABLE_START}\n{table}\n{TABLE_END}", text)
-    with open(README, "w") as f:
+    with open(TABLE_FILE, "w") as f:
         f.write(text)
 
 
@@ -347,8 +347,8 @@ def table_job(args) -> int:
     table = readme_table(results, [c.label for c in commands], runs)
     print(table)
     if args.write:
-        write_readme(table)
-        print("\nbench: wrote the table into README.md", file=sys.stderr)
+        write_table(table)
+        print("\nbench: wrote the table into docs/performance.md", file=sys.stderr)
     return 0
 
 
@@ -414,8 +414,8 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="bench.py", description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="job", required=True)
 
-    t = sub.add_parser("table", help="time ok and pytest for the README table")
-    t.add_argument("--write", action="store_true", help="replace the table in README.md")
+    t = sub.add_parser("table", help="time ok and pytest for the table in docs/performance.md")
+    t.add_argument("--write", action="store_true", help="replace the table in docs/performance.md")
 
     c = sub.add_parser("check", help="fail if ok is slower than pytest, or than another ok")
     c.add_argument("--against", metavar="REF", help="also time ok at this git ref (a branch, tag or commit)")

@@ -21,9 +21,8 @@ builds pydantic-core from source, so it needs a Rust toolchain.
 
 Results go to ``bench/real_suites_results.json``, one entry per suite, so a
 run of one suite keeps the others. ``--write`` (or ``write``) renders them
-into docs/real-suites.md, the short table into README.md and
-docs/ok-vs-pytest.md, and the listing table into docs/ok-vs-pytest.md, between
-``<!-- real-suites:...:start/end -->`` markers.
+into docs/real-suites.md, and the short table and the listing table into
+docs/performance.md, between ``<!-- real-suites:...:start/end -->`` markers.
 
 Timing runs are interleaved (one run of every command, then the next round)
 after one untimed warm-up round, and the median is used. Times are wall time
@@ -51,7 +50,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 RESULTS = os.path.join(HERE, "real_suites_results.json")
 DOC = os.path.join(REPO, "docs", "real-suites.md")
-SHORT_TABLE_FILES = [os.path.join(REPO, "README.md"), os.path.join(REPO, "docs", "ok-vs-pytest.md")]
+SHORT_TABLE_FILES = [os.path.join(REPO, "docs", "performance.md")]
 DEFAULT_WORKDIR = os.path.join(os.path.expanduser("~"), ".cache", "ok-real-suites")
 
 # --- the suites --------------------------------------------------------------
