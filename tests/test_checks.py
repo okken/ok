@@ -220,3 +220,38 @@ def test_check_outside_a_test_is_an_ordinary_failure(tmp_path):
     code, out = run_ok(tmp_path, "-n0")
     assert code == 1
     assert "check failed outside a test: AssertionError: at import" in out
+
+
+def test_check_inside_a_hidden_helper_points_at_the_test(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        from ok import check
+
+        def positive(n):
+            __tracebackhide__ = True
+            with check("must be positive"):
+                assert n > 0
+
+        def test_values():
+            positive(-1)
+    """})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 1
+    assert "test_a.py:10 in test_values -> positive(-1)" in out, out
+
+
+def test_a_local_whose_repr_fails_is_still_reported(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        from ok import check
+
+        class Broken:
+            def __repr__(self):
+                raise RuntimeError("no repr")
+
+        def test_broken():
+            thing = Broken()
+            with check:
+                assert thing is None
+    """})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 1
+    assert "thing = <repr failed: RuntimeError('no repr')>" in out, out

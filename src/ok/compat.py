@@ -1694,6 +1694,10 @@ def compat_paths(paths: list[str], root: str) -> list[str]:
     return [os.path.relpath(p, root) for p in testpaths]
 
 
+# Statements with a body that runs as the module is imported.
+_BLOCKS = (ast.If, ast.Try, ast.TryStar, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)
+
+
 def _scan(path: str, func_prefixes, class_prefixes) -> tuple[list[tuple[str, int, bool]], bool, _Marked | None]:
     """Tests (functions and classes) in a file, whether it may use a module/class fixture,
     and the marks that may be an ``xdist_group`` (None if there are none)."""
@@ -1727,14 +1731,15 @@ def _scan(path: str, func_prefixes, class_prefixes) -> tuple[list[tuple[str, int
                 for sub in node.body:
                     if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         high_scope = high_scope or any(_high_scope_fixture(d) for d in sub.decorator_list)
-            elif isinstance(node, ast.If):
+            elif isinstance(node, _BLOCKS):  # whatever a block defines is still module level
                 visit(node.body)
-                visit(node.orelse)
-            elif isinstance(node, ast.Try):
-                visit(node.body)
-                visit(node.orelse)
-                for h in node.handlers:
+                visit(getattr(node, "orelse", ()))
+                for h in getattr(node, "handlers", ()):
                     visit(h.body)
+                visit(getattr(node, "finalbody", ()))
+            elif isinstance(node, ast.Match):
+                for case in node.cases:
+                    visit(case.body)
             elif isinstance(node, ast.ImportFrom):
                 for alias in node.names:  # pytest also runs tests imported into a module
                     local = alias.asname or alias.name

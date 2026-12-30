@@ -47,6 +47,13 @@ TEMPLATE_END
 
 -->
 
+## [Unreleased]
+
+### Fixed
+
+- `--pytest-compat` silently skipped tests defined inside a `finally`, `with`,
+  `for`, `while`, `match` or `except*` block. pytest runs them, and now ok does
+
 ## [0.3.2] 29-Dec-2026
 
 ### Added

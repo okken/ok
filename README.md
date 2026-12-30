@@ -1,5 +1,7 @@
 # ok
 
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/okken/ok/badges/coverage.json)](https://github.com/okken/ok/actions/workflows/tests.yml?query=branch%3Amain)
+
 `ok` is a small, fast test runner for Python. 
 
 It is an early prototype. 
@@ -686,6 +688,12 @@ $ uvx --with tox-uv tox -e py312     # one version
 $ uvx --with tox-uv tox -e py315t    # free-threaded 3.15
 $ uvx --with tox-uv tox -e coverage  # coverage report, plus htmlcov/index.html
 ```
+
+Some code only runs on one OS or Python version. To combine them, run
+`tox -e coverage-run` on each, put all the `.coverage.*` files in one checkout
+and run `tox -e coverage-report`. The `tests` workflow does this for Linux and
+Windows and puts the combined report in the run's summary and in a comment on
+the pull request. Runs on `main` update the coverage badge above.
 
 Versions that aren't installed are skipped. The `tests` GitHub workflow runs
 the same tox environments: all of them on Linux, and 3.11, 3.15 and 3.15t on

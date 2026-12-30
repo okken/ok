@@ -1,5 +1,7 @@
 """@ok.parametrize on fixtures: every test using the fixture runs once per value."""
 
+import textwrap
+
 import ok
 
 from helpers import run_ok, write
@@ -511,3 +513,61 @@ def test_double_underscore_needs_the_test_to_use_the_fixture(tmp_path, mode):
     assert "'foo__x' reads the value fixture 'foo' got, but this test doesn't use 'foo'" in out
     assert "test_a.py::test_reader_and_foo[1] PASSED" in out
     assert "test_a.py::test_reader_and_foo[2] PASSED" in out
+
+
+@ok.parametrize("body, message", [
+    ("""
+        @ok.fixture
+        def db():
+            return 1
+
+        @ok.fixture
+        def schema(db__dialect):
+            return db__dialect
+
+        def test_a(schema):
+            pass
+     """, "fixture 'db' isn't parametrized, so there is no 'dialect' to read"),
+    ("""
+        @ok.fixture
+        @ok.parametrize("dialect", ["sqlite"])
+        def db(dialect):
+            return dialect
+
+        @ok.fixture
+        def schema(db__dialect):
+            return db__dialect
+
+        @ok.parametrize("db", [1])
+        def test_a(db, schema):
+            pass
+     """, "'db__dialect' reads a param of fixture 'db', but the test replaces 'db'"),
+])
+def test_a_fixture_reading_a_param_that_is_not_there(tmp_path, body, message):
+    write(tmp_path, {"test_a.py": "import ok\n" + textwrap.dedent(body)})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 1, out
+    assert message in out, out
+
+
+def test_scoped_fixture_with_unhashable_params(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        built = []
+
+        @ok.fixture(scope="module")
+        @ok.parametrize("config", [{"a": 1}, {"a": 2}])
+        def server(config):
+            built.append(config["a"])
+            return config["a"]
+
+        def test_one(server):
+            assert server in (1, 2)
+
+        def test_two(server):
+            assert sorted(built) == [1, 2]  # one instance for each value, shared
+    """})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 0, out
+    assert "4 passed" in out, out
