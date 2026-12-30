@@ -1,7 +1,7 @@
 name: docs
 
 # Builds the documentation site (zensical.toml, docs/) and publishes it to
-# https://pythontest.com/ok/ from main. Pull requests only build it, which
+# https://okken.github.io/ok/ from main. Pull requests only build it, which
 # fails on broken links. Needs Settings > Pages > Source: GitHub Actions.
 
 on:

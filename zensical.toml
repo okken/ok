@@ -7,7 +7,7 @@
 
 [project]
 site_name = "ok"
-site_url = "https://pythontest.com/ok/"
+site_url = "https://okken.github.io/ok/"
 site_description = "A small, fast test runner for Python"
 site_author = "Brian Okken"
 repo_url = "https://github.com/okken/ok"

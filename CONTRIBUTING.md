@@ -35,7 +35,7 @@ Windows. macOS is off there for now, so run tox on a Mac.
 
 ## Documentation
 
-The pages in `docs/` are published at [pythontest.com/ok](https://pythontest.com/ok/)
+The pages in `docs/` are published at [okken.github.io/ok](https://okken.github.io/ok/)
 when a change to them reaches `main`. People read them on GitHub too, so use
 Markdown that works in both places, and indent anything nested in a list by
 four spaces. A new page also needs a line in `nav` in `zensical.toml`.

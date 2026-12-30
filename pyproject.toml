@@ -19,7 +19,7 @@ classifiers = [
 ]
 
 [project.urls]
-Documentation = "https://pythontest.com/ok/"
+Documentation = "https://okken.github.io/ok/"
 Source = "https://github.com/okken/ok"
 Changelog = "https://github.com/okken/ok/blob/main/changelog.md"
 

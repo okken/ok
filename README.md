@@ -64,7 +64,7 @@ through this step by step, including what a failure looks like.
 
 ## Documentation
 
-The documentation is at [pythontest.com/ok](https://pythontest.com/ok/). The same
+The documentation is at [okken.github.io/ok](https://okken.github.io/ok/). The same
 pages on GitHub:
 
 * [Getting started](https://github.com/okken/ok/blob/main/docs/getting-started.md)
