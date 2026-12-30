@@ -144,6 +144,8 @@ class Executor:
             func = getattr(module, item.name)
             if not callable(func):
                 raise TypeError(f"{item.name} is not a function")
+        except KeyboardInterrupt:
+            raise
         except BaseException as e:  # noqa: BLE001
             yield self._result(item.nodeid, item, ERROR, start, longrepr=_format_exc(e, "import"))
             return
@@ -202,6 +204,8 @@ class Executor:
                 kwargs = self.fixtures.resolve(argnames, available, item.path, given, fparams)
             except Skipped as e:
                 outcome, longrepr = SKIPPED, str(e)
+            except KeyboardInterrupt:
+                raise
             except BaseException as e:  # noqa: BLE001
                 outcome, longrepr = ERROR, _format_exc(e, "setup")
             # call
@@ -220,6 +224,7 @@ class Executor:
                     outcome, longrepr, call_exc = FAILED, _format_exc(e, "call"), e
             # teardown
             errors = self.fixtures.finish("function")
+            raise_if_interrupted(errors)
             if errors and outcome in (PASSED, SKIPPED):
                 outcome = ERROR
                 longrepr = "\n".join(_format_exc(e, "teardown") for e in errors)
@@ -257,6 +262,13 @@ class Executor:
         errors = [_format_exc(e, "teardown") for e in self.fixtures.finish_all()]
         cleanup_tmp()
         return errors
+
+
+def raise_if_interrupted(errors: list[BaseException]) -> None:
+    """Ctrl-C during a teardown stops the run, once the other fixtures of that scope are torn down."""
+    for e in errors:
+        if isinstance(e, KeyboardInterrupt):
+            raise e
 
 
 def _no_such_case(item: Item, case_id: str, seen: list[str]) -> str:

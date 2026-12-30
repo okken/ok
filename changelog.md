@@ -56,6 +56,8 @@ TEMPLATE_END
   failure, as in pytest, with `-n0`, with `--pytest-compat` and when listing too
 - A `KeyboardInterrupt` or, with `--pytest-compat`, `pytest.exit()` in a test
   on a worker stops the run and exits 2, as it already did with `-n0`
+- Ctrl-C while a fixture is being set up or torn down, or a test file imported,
+  stops the run. It was reported as that test's error and the run went on
 - With `--pytest-compat`, a `skipif` or `xfail` condition that raises is an
   error for that test, as in pytest. It crashed ok, or on workers lost tests
 - An error in ok's own worker code is reported and exits 1, instead of leaving

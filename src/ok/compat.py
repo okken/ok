@@ -46,7 +46,7 @@ from typing import Any, Iterator
 
 from ok.api import Skipped as OkSkipped
 from ok.discover import SKIP_DIRS, Item, _conftests_between, _constant_names
-from ok.execute import ERROR, FAILED, PASSED, SKIPPED, Executor, _format_exc, _maybe_capture
+from ok.execute import ERROR, FAILED, PASSED, SKIPPED, Executor, _format_exc, _maybe_capture, raise_if_interrupted
 
 XFAILED, XPASSED = "xfailed", "xpassed"
 SCOPES = ("function", "class", "module", "package", "session")
@@ -1556,6 +1556,7 @@ class CompatExecutor(Executor):
             if xfail is not None and outcome in (PASSED, FAILED, ERROR):
                 outcome, longrepr = self._apply_xfail(xfail, outcome, longrepr, exc_info)
             errors = self.manager.finish("function")
+            raise_if_interrupted(errors)
             if errors and outcome in (PASSED, SKIPPED, XFAILED, XPASSED):
                 outcome = ERROR
                 longrepr = "\n".join(_format_exc(e, "teardown") for e in errors)

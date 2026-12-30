@@ -506,6 +506,71 @@ def test_keyboard_interrupt_in_a_test_stops_the_run(tmp_path, mode):
     assert "interrupted: no tests ran" in out
 
 
+INTERRUPTED = {
+    "import": """
+        def test_a(): pass
+        raise KeyboardInterrupt
+    """,
+    "setup": """
+        import ok
+
+        @ok.fixture
+        def slow():
+            raise KeyboardInterrupt
+
+        def test_a(slow): pass
+    """,
+    "teardown": """
+        import ok
+
+        @ok.fixture
+        def slow():
+            yield
+            raise KeyboardInterrupt
+
+        def test_a(slow): pass
+    """,
+}
+
+
+@ok.parametrize("mode", MODES)
+@ok.parametrize("where", INTERRUPTED)
+def test_keyboard_interrupt_around_a_test_stops_the_run(tmp_path, where, mode):
+    write(tmp_path, {"test_a.py": INTERRUPTED[where], "test_b.py": """
+        import pathlib
+
+        def test_after():
+            pathlib.Path(__file__).with_name("carried-on").touch()
+    """})
+    code, out = run_ok(tmp_path, mode)
+    assert code == 2, out
+    assert "interrupted: " in out
+    if mode != "-n2":  # another worker may already have run it
+        assert not (tmp_path / "carried-on").exists()
+
+
+def test_an_interrupted_teardown_still_tears_down_the_other_fixtures(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import pathlib
+        import ok
+
+        @ok.fixture
+        def first():
+            yield
+            pathlib.Path(__file__).with_name("torn-down").touch()
+
+        @ok.fixture
+        def second(first):
+            yield
+            raise KeyboardInterrupt
+
+        def test_a(second): pass
+    """})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 2, out
+    assert (tmp_path / "torn-down").exists()
+
+
 def test_keyboard_interrupt_in_a_condition_stops_the_run(tmp_path):
     write(tmp_path, {"test_a.py": """
         import ok
