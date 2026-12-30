@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
+SRC = os.path.join(REPO, "src")
 README = os.path.join(REPO, "README.md")
 TABLE_START = "<!-- bench:table:start -->"
 TABLE_END = "<!-- bench:table:end -->"
@@ -327,6 +328,85 @@ def check_table(results: dict, labels: list[str]) -> str:
     return "\n".join(rows)
 
 
+def save_json(path: str, results: dict, runs: int) -> None:
+    with open(path, "w") as f:
+        json.dump({"machine": machine(), "tools": tool_versions(), "runs": runs,
+                   "date": time.strftime("%Y-%m-%d"), "results": results}, f, indent=2)
+
+
+def table_job(args) -> int:
+    suites = ["trivial", "slow2ms"]
+    runs = args.runs or 3
+    commands = ok_commands(SRC, args.workers) + pytest_commands(args.workers)
+    with tempfile.TemporaryDirectory(prefix="ok-bench-") as workdir:
+        results = measure(commands, suites, build_suites(suites, workdir), runs, args.verbose)
+    if args.json:
+        save_json(args.json, results, runs)
+    if not any(c.tool == "pytest" for c in commands):
+        print("bench: pytest isn't installed, so the table has ok rows only", file=sys.stderr)
+    table = readme_table(results, [c.label for c in commands], runs)
+    print(table)
+    if args.write:
+        write_readme(table)
+        print("\nbench: wrote the table into README.md", file=sys.stderr)
+    return 0
+
+
+def problems_in(results: dict, args) -> list[str]:
+    """Everything ``check`` fails for: slower than --against, slower than pytest, or off target 4."""
+    parallel = f"ok -n {args.workers}"
+    found = []
+    if args.against:
+        pairs = [(mine, f"{mine} ({args.against})") for mine in ("ok -n 0", parallel)]
+        found += compare(results, pairs, args.max_slowdown, 0.010, f", limit {args.max_slowdown:g}%")
+    found += compare(results, [("ok -n 0", "pytest"), (parallel, f"pytest -n {args.workers}")], 0.0, 0.0, "")
+    if not args.no_targets:
+        found += target4(results, args.workers)
+    return found
+
+
+def check_job(args) -> int:
+    suites = [s.strip() for s in args.suites.split(",") if s.strip()]
+    runs = args.runs or 5
+    with tempfile.TemporaryDirectory(prefix="ok-bench-") as workdir, contextlib.ExitStack() as stack:
+        commands = ok_commands(SRC, args.workers)
+        if args.against:
+            ref_src = stack.enter_context(worktree(args.against))
+            commands += ok_commands(ref_src, args.workers, f" ({args.against})")
+        if not args.no_pytest:
+            commands += pytest_commands(args.workers)
+        labels = [c.label for c in commands]
+        paths = build_suites(suites, workdir)
+        results = measure(commands, suites, paths, runs, args.verbose)
+        if args.json:
+            save_json(args.json, results, runs)
+        report = [check_table(results, labels)]
+        problems = problems_in(results, args)
+        tries = 0
+        while problems and tries < args.confirm:
+            # Shared machines (CI runners above all) have slow moments. Time only
+            # the failing suites again, with more runs, and keep what still fails.
+            tries += 1
+            failing = sorted({x.split(":", 1)[0] for x in problems}, key=suites.index)
+            report.append(f"\nRe-timing {', '.join(failing)} with {runs * 2} runs: "
+                          + "; ".join(problems))
+            again = measure(commands, failing, paths, runs * 2, args.verbose)
+            report.append(check_table(again, labels))
+            problems = problems_in(again, args)
+
+    if problems:
+        report.append("\nSlower than allowed:\n" + "\n".join(f"- {x}" for x in problems))
+    else:
+        report.append("\nok is within limits.")
+    text = "\n".join(report)
+    print(text)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:  # shows the tables on the GitHub Actions run page
+        with open(summary, "a") as f:
+            f.write(f"## Speed check\n\n{machine()}, {tool_versions()}, median of {runs} runs.\n\n{text}\n")
+    return 1 if problems else 0
+
+
 # --- main ------------------------------------------------------------------
 
 
@@ -355,83 +435,12 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--json", metavar="FILE", help="also save the medians as JSON")
         sp.add_argument("-v", "--verbose", action="store_true", help="show progress")
     args = p.parse_args(argv)
+    if args.job == "check":
+        unknown = [s for s in map(str.strip, args.suites.split(",")) if s and s not in SUITES]
+        if unknown:
+            p.error(f"unknown suite(s): {', '.join(unknown)}")
+    return table_job(args) if args.job == "table" else check_job(args)
 
-    src = os.path.join(REPO, "src")
-    with tempfile.TemporaryDirectory(prefix="ok-bench-") as workdir, contextlib.ExitStack() as stack:
-        if args.job == "table":
-            suites = ["trivial", "slow2ms"]
-            runs = args.runs or 3
-            commands = ok_commands(src, args.workers) + pytest_commands(args.workers)
-        else:
-            suites = [s.strip() for s in args.suites.split(",") if s.strip()]
-            unknown = [s for s in suites if s not in SUITES]
-            if unknown:
-                p.error(f"unknown suite(s): {', '.join(unknown)}")
-            runs = args.runs or 5
-            commands = ok_commands(src, args.workers)
-            if args.against:
-                ref_src = stack.enter_context(worktree(args.against))
-                commands += ok_commands(ref_src, args.workers, f" ({args.against})")
-            if not args.no_pytest:
-                commands += pytest_commands(args.workers)
-
-        paths = build_suites(suites, workdir)
-        results = measure(commands, suites, paths, runs, args.verbose)
-        labels = [cmd.label for cmd in commands]
-
-        if args.json:
-            with open(args.json, "w") as f:
-                json.dump({"machine": machine(), "tools": tool_versions(), "runs": runs,
-                           "date": time.strftime("%Y-%m-%d"), "results": results}, f, indent=2)
-
-        if args.job == "table":
-            if not any(l.startswith("pytest") for l in labels):
-                print("bench: pytest isn't installed, so the table has ok rows only", file=sys.stderr)
-            table = readme_table(results, labels, runs)
-            print(table)
-            if args.write:
-                write_readme(table)
-                print("\nbench: wrote the table into README.md", file=sys.stderr)
-            return 0
-
-        def problems_in(res: dict) -> list[str]:
-            found = []
-            if args.against:
-                pairs = [("ok -n 0", f"ok -n 0 ({args.against})"),
-                         (f"ok -n {args.workers}", f"ok -n {args.workers} ({args.against})")]
-                found += compare(res, pairs, args.max_slowdown, 0.010, f", limit {args.max_slowdown:g}%")
-            pairs = [("ok -n 0", "pytest"), (f"ok -n {args.workers}", f"pytest -n {args.workers}")]
-            found += compare(res, pairs, 0.0, 0.0, "")
-            if not args.no_targets:
-                found += target4(res, args.workers)
-            return found
-
-        report = [check_table(results, labels)]
-        problems = problems_in(results)
-        tries = 0
-        while problems and tries < args.confirm:
-            # Shared machines (CI runners above all) have slow moments. Time only
-            # the failing suites again, with more runs, and keep what still fails.
-            tries += 1
-            failing = sorted({x.split(":", 1)[0] for x in problems}, key=suites.index)
-            report.append(f"\nRe-timing {', '.join(failing)} with {runs * 2} runs: "
-                          + "; ".join(problems))
-            again = measure(commands, failing, paths, runs * 2, args.verbose)
-            results.update(again)
-            report.append(check_table(again, labels))
-            problems = problems_in(again)
-
-        if problems:
-            report.append("\nSlower than allowed:\n" + "\n".join(f"- {x}" for x in problems))
-        else:
-            report.append("\nok is within limits.")
-        text = "\n".join(report)
-        print(text)
-        summary = os.environ.get("GITHUB_STEP_SUMMARY")
-        if summary:  # shows the tables on the GitHub Actions run page
-            with open(summary, "a") as f:
-                f.write(f"## Speed check\n\n{machine()}, {tool_versions()}, median of {runs} runs.\n\n{text}\n")
-        return 1 if problems else 0
 
 if __name__ == "__main__":
     raise SystemExit(main())
