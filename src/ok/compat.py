@@ -2,8 +2,7 @@
 
 Good enough to run many existing pytest suites unchanged, so ok can be checked
 (and timed) against pytest on real projects. It is not a full pytest: there
-are no hooks or plugins beyond a few fixtures, no assertion rewriting, and
-only the common marks.
+are few hooks, little plugin support, and only the common marks.
 
 What it understands:
 
@@ -45,13 +44,22 @@ from types import ModuleType, SimpleNamespace
 from typing import Any, Iterator
 
 from ok.api import Skipped as OkSkipped
-from ok.discover import SKIP_DIRS, Item, _conftests_between, _constant_names
-from ok.execute import ERROR, FAILED, PASSED, SKIPPED, Executor, _format_exc, _maybe_capture
+from ok.discover import SKIP_DIRS, Item, _call_name, _constant_name, _keyword, conftests_between
+from ok.execute import (
+    ERROR,
+    FAILED,
+    PASSED,
+    SKIPPED,
+    XFAILED,
+    XPASSED,
+    Executor,
+    _format_exc,
+    _maybe_capture,
+    raise_if_interrupted,
+)
 
-XFAILED, XPASSED = "xfailed", "xpassed"
 SCOPES = ("function", "class", "module", "package", "session")
 _HIGH_SCOPES = ("module", "class", "package")  # keep a file on one worker when it uses these
-CONFTEST = "conftest.py"
 _NOTSET = object()
 
 # --- ini file ----------------------------------------------------------------
@@ -145,6 +153,11 @@ def _ini_list(value: Any) -> list[str]:
     if isinstance(value, str):
         return value.split() if "\n" not in value else [v.strip() for v in value.splitlines() if v.strip()]
     return list(value)
+
+
+def _ini_names(ini: dict[str, Any], key: str) -> list[str]:
+    """A list setting such as ``python_files``; pytest's default when the ini file has none."""
+    return _ini_list(ini.get(key)) or INI_DEFAULTS[key]
 
 
 def _truthy(value: Any) -> bool:
@@ -390,6 +403,25 @@ def _class_marks(cls) -> list:
     return marks
 
 
+def _mark_conditions(mark) -> list:
+    """The conditions of a skipif or xfail mark, by position or as ``condition=``; [] when it has none."""
+    return list(mark.args) or ([mark.kwargs["condition"]] if "condition" in mark.kwargs else [])
+
+
+class _Parametrize:
+    """One parametrize mark. Its arguments are named here so Python matches them up, however they were passed."""
+
+    def __init__(self, argnames, argvalues, *_, indirect=False, ids=None, **_kwargs):
+        from _pytest.mark.structures import ParameterSet
+
+        self.argnames = argnames
+        self.argvalues = argvalues
+        self.ids = ids
+        self.names: list[str] = list(ParameterSet._parse_parametrize_args(argnames, ())[0])
+        #: The names whose values go to a fixture.
+        self.indirect = set(self.names) if indirect is True else set(indirect or ())
+
+
 # --- fixtures ----------------------------------------------------------------
 
 
@@ -497,6 +529,18 @@ class FixtureLookup:
             i = chain.index(below)
             return chain[i - 1] if i > 0 else None
         return chain[-1]
+
+    def parametrized(self, name: str) -> Fix | None:
+        """The definition of ``name`` whose params a test runs with: the closest that has any.
+
+        One without params passes on those of the one it overrides only if it uses it.
+        """
+        for fix in reversed(self.defs.get(name, ())):
+            if fix.params is not None:
+                return fix
+            if name not in fix.argnames:
+                return None
+        return None
 
     def closure(self, initial: list[str], ignore: set[str]) -> list[str]:
         """Names of every fixture a test needs, in setup order (like pytest's names_closure).
@@ -839,11 +883,14 @@ def _anyio_backends() -> list[str]:
 class Node:
     """The parts of a pytest ``Function`` item that fixtures look at."""
 
-    def __init__(self, nodeid, name, originalname, func, cls, module, path, marks, config, case):
+    def __init__(self, nodeid: str, fn: _Function, marks: list, config: Config, case: Case):
+        path = fn.item.path
+        cls, module = fn.cls, fn.module
+        name = nodeid.split("::")[-1]
         self.nodeid = nodeid
         self.name = name
-        self.originalname = originalname
-        self.function = self.obj = func
+        self.originalname = fn.name
+        self.function = self.obj = fn.func
         self.cls = cls
         self.module = module
         self.path = Path(path)
@@ -1025,17 +1072,16 @@ class Case:
 class _CaseRun:
     """Fixture resolution for one test case."""
 
-    def __init__(self, ex: CompatExecutor, ctx: _FileContext, node: Node, case: Case, lookup: FixtureLookup, closure, instance):
-        self.ex = ex
-        self.ctx = ctx
+    def __init__(self, ex: CompatExecutor, fn: _Function, node: Node, case: Case, instance):
         self.config = ex.config
+        self.ex = ex
         self.manager = ex.manager
         self.node = node
         self.case = case
-        self.lookup = lookup
-        self.closure = closure
+        self.lookup = fn.lookup
+        self.closure = fn.closure
         self.instance = instance
-        self.path = ctx.path
+        self.path = fn.item.path
         self.values: dict[str, Any] = dict(case.values)
         self._subrequests: dict[int, Request] = {}
         self.request = Request(self)
@@ -1151,6 +1197,26 @@ class _FileContext:
         self.error = error
 
 
+class _Function:
+    """A test function or method, with what all of its cases share."""
+
+    def __init__(self, item: Item, ctx: _FileContext, func, nodeid: str, lookup: FixtureLookup,
+                 cls: type | None = None, class_marks=(), static: bool = False):
+        self.item = item
+        self.module = ctx.module
+        self.func = func
+        self.nodeid = nodeid
+        self.name = nodeid.rpartition("::")[2]
+        self.lookup = lookup
+        self.cls = cls
+        self.static = static
+        self.marks = _func_marks(func) + list(class_marks) + ctx.marks  # closest first, like iter_markers
+        # Worked out by CompatExecutor._cases:
+        self.argnames: list[str] = []
+        self.direct: set[str] = set()  # names parametrize gives straight to the test
+        self.closure: list[str] = []  # every fixture it needs, in setup order
+
+
 class CompatExecutor(Executor):
     """Runs pytest-style tests. Used in the main process (-n 0) or in each worker."""
 
@@ -1161,7 +1227,7 @@ class CompatExecutor(Executor):
         if rewrite:
             from ok import rewrite as _rewrite
 
-            patterns = _ini_list(ini.get("python_files")) or INI_DEFAULTS["python_files"]
+            patterns = _ini_names(ini, "python_files")
             _rewrite.install(root, patterns)
         self.config = Config(self.ini_root, inipath, ini)
         self.manager = CompatFixtureManager()
@@ -1265,7 +1331,7 @@ class CompatExecutor(Executor):
 
     def _conftest_paths(self, path: str) -> list[str]:
         root = self.ini_root if path.startswith(self.ini_root) else self.root
-        return list(reversed(_conftests_between(root, os.path.dirname(path))))
+        return conftests_between(root, os.path.dirname(path))
 
     def _context(self, path: str) -> _FileContext:
         ctx = self._contexts.get(path)
@@ -1321,27 +1387,22 @@ class CompatExecutor(Executor):
         if inspect.isclass(obj):
             yield from self._run_class(item, ctx, obj)
         elif callable(obj):
-            yield from self._run_function(item, ctx, obj, cls=None, nodeid=item.nodeid, lookup=ctx.lookup)
+            yield from self._run_function(_Function(item, ctx, obj, item.nodeid, ctx.lookup))
 
     def _run_class(self, item: Item, ctx: _FileContext, cls: type) -> Iterator[dict]:
         if cls.__init__ is not object.__init__ or cls.__new__ is not object.__new__:
             return  # pytest won't collect a class with __init__ or __new__
         if getattr(cls, "__test__", True) is False:
             return
+        classes = cls.__mro__[:-1]
         lookup = ctx.lookup.copy()
-        for klass in reversed(cls.__mro__[:-1]):
+        for klass in reversed(classes):
             lookup.add(fixtures_in(dict(vars(klass)), item.path, in_class=True))
         prefixes = tuple(self.config.getini("python_functions"))
-        names: list[str] = []
-        for klass in cls.__mro__[:-1]:
-            for name in vars(klass):
-                if name not in names:
-                    names.append(name)
-        cmarks = _class_marks(cls)
+        names = dict.fromkeys(name for klass in classes for name in vars(klass) if name.startswith(prefixes))
+        class_marks = _class_marks(cls)
         try:
             for name in names:
-                if not name.startswith(prefixes):
-                    continue
                 attr = inspect.getattr_static(cls, name)
                 static = isinstance(attr, staticmethod)
                 if static or isinstance(attr, classmethod):
@@ -1349,127 +1410,82 @@ class CompatExecutor(Executor):
                 if not callable(attr) or inspect.isclass(attr) or hasattr(attr, "_fixture_function_marker"):
                     continue
                 yield from self._run_function(
-                    item, ctx, attr, cls=cls, nodeid=f"{item.nodeid}::{name}", lookup=lookup,
-                    class_marks=cmarks, name=name, static=static,
+                    _Function(item, ctx, attr, f"{item.nodeid}::{name}", lookup, cls, class_marks, static)
                 )
         finally:
             for e in self.manager.finish("class"):
                 yield self._result(item.nodeid, item, ERROR, time.perf_counter(), longrepr=_format_exc(e, "teardown"))
 
-    def _run_function(self, item, ctx, func, cls, nodeid, lookup, class_marks=(), name=None, static=False) -> Iterator[dict]:
-        name = name or item.name
-        if getattr(func, "__test__", True) is False:
+    def _run_function(self, fn: _Function) -> Iterator[dict]:
+        if getattr(fn.func, "__test__", True) is False:
             return
         start = time.perf_counter()
-        marks = _func_marks(func) + list(class_marks) + ctx.marks  # closest first, like iter_markers
-        if inspect.iscoroutinefunction(func) and any(m.name == "anyio" for m in marks):
-            marks.append(SimpleNamespace(name="usefixtures", args=("anyio_backend",), kwargs={}))
         try:
-            argnames = _argnames(func)
-            if cls is not None and not static:
-                argnames = argnames[1:]
-            initial: list[str] = []
-            for n in [*self.config.getini("usefixtures"), *(u for m in marks if m.name == "usefixtures" for u in m.args), *argnames]:
-                if n not in initial:
-                    initial.append(n)
-            direct = self._direct_argnames(marks)
-            autouse = [n for n in lookup.autouse if n not in initial]
-            closure = lookup.closure(autouse + initial, direct)
-            cases = self._cases(func, nodeid, marks, lookup, closure, direct)
+            cases = self._cases(fn)
+        except KeyboardInterrupt:
+            raise
         except BaseException as e:  # noqa: BLE001
-            if isinstance(e, KeyboardInterrupt):
-                raise
-            kind = _outcome_kind(e)
-            yield self._result(nodeid, item, SKIPPED if kind == SKIPPED else ERROR, start, longrepr=_format_exc(e, "collect"))
+            outcome = SKIPPED if _outcome_kind(e) == SKIPPED else ERROR
+            yield self._result(fn.nodeid, fn.item, outcome, start, longrepr=_format_exc(e, "collect"))
             return
         for case in cases:
-            full = f"{nodeid}[{case.id}]" if case.ids else nodeid
-            if self._listing:
-                yield self._listed(item, ctx, func, cls, full, name, case, marks)
-                continue
-            yield self._call_case(item, ctx, func, cls, full, name, case, marks, lookup, closure, argnames, direct, static)
+            nodeid = f"{fn.nodeid}[{case.id}]" if case.ids else fn.nodeid
+            node = Node(nodeid, fn, [*case.marks, *fn.marks], self.config, case)
+            yield self._listed(fn, node) if self._listing else self._call_case(fn, node, case)
 
-    def _direct_argnames(self, marks) -> set[str]:
+    def _cases(self, fn: _Function) -> list[Case]:
+        """Work out which fixtures a test needs, and the cases its fixtures and marks give it."""
+        if inspect.iscoroutinefunction(fn.func) and any(m.name == "anyio" for m in fn.marks):
+            fn.marks.append(SimpleNamespace(name="usefixtures", args=("anyio_backend",), kwargs={}))
+        argnames = _argnames(fn.func)
+        fn.argnames = argnames if fn.cls is None or fn.static else argnames[1:]
+        used = [name for m in fn.marks if m.name == "usefixtures" for name in m.args]
+        initial = dict.fromkeys([*self.config.getini("usefixtures"), *used, *fn.argnames])
+        autouse = [name for name in fn.lookup.autouse if name not in initial]
+        parametrized = [_Parametrize(*m.args, **m.kwargs) for m in fn.marks if m.name == "parametrize"]
+        fn.direct = {name for p in parametrized for name in p.names if name not in p.indirect}
+        fn.closure = fn.lookup.closure([*autouse, *initial], fn.direct)
+
         from _pytest.mark.structures import ParameterSet
-
-        out: set[str] = set()
-        for m in marks:
-            if m.name == "parametrize":
-                args = m.args if m.args else (m.kwargs.get("argnames"), m.kwargs.get("argvalues"))
-                names, _ = ParameterSet._parse_parametrize_args(args[0], args[1] if len(args) > 1 else ())
-                indirect = m.kwargs.get("indirect", False)
-                for n in names:
-                    if indirect is True or (isinstance(indirect, (list, tuple)) and n in indirect):
-                        continue
-                    out.add(n)
-        return out
-
-    def _cases(self, func, nodeid, marks, lookup, closure, direct) -> list[Case]:
-        from _pytest.mark.structures import ParameterSet
-        from _pytest.python import IdMaker
 
         cases = [Case()]
-        parametrized: set[str] = set()
-        mark_names: set[str] = set()
-        pmarks = [m for m in marks if m.name == "parametrize"]
-        for m in pmarks:
-            args = list(m.args)
-            kw = dict(m.kwargs)
-            if "argnames" in kw:
-                args.insert(0, kw.pop("argnames"))
-            names, _ = ParameterSet._parse_parametrize_args(args[0], ())
-            mark_names.update(names)
-
-        def add(argnames, parametersets, ids, idfn, indirect: set[str]):
-            from _pytest.mark.structures import HIDDEN_PARAM
-
-            kw = dict(argnames=argnames, parametersets=parametersets, idfn=idfn, ids=ids, config=self.config, nodeid=nodeid)
-            if "func_name" in getattr(IdMaker, "__slots__", ()):  # pragma: no cover - pytest 8.4; we test on the newest
-                kw["func_name"] = getattr(func, "__name__", None)
-            idlist = IdMaker(**kw).make_unique_parameterset_ids()
-            new = []
-            for c in cases:
-                for i, (pid, ps) in enumerate(zip(idlist, parametersets)):
-                    values, params = {}, {}
-                    for n, v in zip(argnames, ps.values):
-                        if n in indirect:
-                            params[n] = (v, i)
-                        else:
-                            values[n] = v
-                    new.append(c.extend(None if pid is HIDDEN_PARAM else pid, values, params, ps.marks, argnames[0], i))
-            return new
-
-        # fixture params first, as pytest does
-        for name in closure:
-            if name in mark_names or name in parametrized:
-                continue
-            chain = lookup.defs.get(name, [])
-            for f in reversed(chain):
-                if f.params is not None:
-                    sets = [ParameterSet.extract_from(p, force_tuple=True) for p in f.params]
-                    ids = list(f.ids) if f.ids is not None and not callable(f.ids) else None
-                    idfn = f.ids if callable(f.ids) else None
-                    cases = add([name], sets, ids, idfn, {name})
-                    parametrized.add(name)
-                    break
-                if name not in f.argnames:
-                    break
-        # then parametrize marks, closest decorator last
-        for m in pmarks:
-            args = list(m.args)
-            kw = dict(m.kwargs)
-            if "argnames" in kw:
-                args.insert(0, kw.pop("argnames"))
-            if "argvalues" in kw:
-                args.insert(1, kw.pop("argvalues"))
-            names, sets = ParameterSet._for_parametrize(args[0], args[1], func, self.config, nodeid)
-            ids = kw.get("ids")
-            idfn = ids if callable(ids) else None
-            ids = None if callable(ids) or ids is None else list(ids)
-            indirect = kw.get("indirect", False)
-            ind = set(names) if indirect is True else set(indirect or ())
-            cases = add(list(names), sets, ids, idfn, ind)
+        # Fixture params first, as pytest does.
+        by_mark = {name for p in parametrized for name in p.names}
+        for name in fn.closure:
+            fixture = None if name in by_mark else fn.lookup.parametrized(name)
+            if fixture is not None:
+                sets = [ParameterSet.extract_from(p, force_tuple=True) for p in fixture.params]
+                cases = self._multiply(cases, fn, [name], sets, fixture.ids, {name})
+        # Then parametrize marks, closest decorator last.
+        for p in parametrized:
+            names, sets = ParameterSet._for_parametrize(p.argnames, p.argvalues, fn.func, self.config, fn.nodeid)
+            cases = self._multiply(cases, fn, list(names), sets, p.ids, p.indirect)
         return cases
+
+    def _multiply(self, cases: list[Case], fn: _Function, argnames, parametersets, ids, indirect) -> list[Case]:
+        """Each case once per parameter set. ``ids`` is a function, a list or None, as parametrize takes it."""
+        from _pytest.mark.structures import HIDDEN_PARAM
+        from _pytest.python import IdMaker
+
+        idfn = ids if callable(ids) else None
+        ids = None if ids is None or idfn else list(ids)
+        kw = dict(
+            argnames=argnames, parametersets=parametersets, idfn=idfn, ids=ids, config=self.config, nodeid=fn.nodeid
+        )
+        if "func_name" in getattr(IdMaker, "__slots__", ()):  # pragma: no cover - pytest 8.4; we test on the newest
+            kw["func_name"] = getattr(fn.func, "__name__", None)
+        idlist = IdMaker(**kw).make_unique_parameterset_ids()
+        new = []
+        for case in cases:
+            for i, (pid, ps) in enumerate(zip(idlist, parametersets)):
+                values, params = {}, {}
+                for name, value in zip(argnames, ps.values):
+                    if name in indirect:
+                        params[name] = (value, i)
+                    else:
+                        values[name] = value
+                new.append(case.extend(None if pid is HIDDEN_PARAM else pid, values, params, ps.marks, argnames[0], i))
+        return new
 
     # --- listing (ok --pytest-compat --collect-only) ---
 
@@ -1488,102 +1504,87 @@ class CompatExecutor(Executor):
         finally:
             self._listing = False
 
-    def _listed(self, item, ctx, func, cls, nodeid, name, case, marks) -> dict:
-        r = self._result(nodeid, item, "listed", time.perf_counter())
-        if cls is not None:
-            r["lineno"] = _def_line(func) or item.lineno  # the method, not its class
-        all_marks = list(case.marks) + marks
-        xfail = None
-        if any(m.name == "xfail" for m in all_marks) or _attr(func, "__ok_xfail__") is not None:
-            node = Node(nodeid, nodeid.split("::")[-1], name, func, cls, ctx.module, item.path, all_marks, self.config, case)
-            try:
-                xfail = self._xfail(node, all_marks, ctx)
-            except Exception:  # noqa: BLE001 - a condition that fails is the run's to report
-                xfail = None
-        r["name"] = item.name
+    def _listed(self, fn: _Function, node: Node) -> dict:
+        r = self._result(node.nodeid, fn.item, "listed", time.perf_counter())
+        if fn.cls is not None:
+            r["lineno"] = _def_line(fn.func) or fn.item.lineno  # the method, not its class
+        try:
+            xfail = self._xfail(node, node.own_markers)
+        except Exception:  # noqa: BLE001 - a condition that fails is the run's to report
+            xfail = None
+        r["name"] = fn.item.name
         r["xfail"] = xfail["reason"] if xfail is not None else None
         return r
 
-    def _call_case(self, item, ctx, func, cls, nodeid, name, case, marks, lookup, closure, argnames, direct, static) -> dict:
+    def _call_case(self, fn: _Function, node: Node, case: Case) -> dict:
         start = time.perf_counter()
-        all_marks = list(case.marks) + marks
+        marks = list(node.own_markers)
         out = io.StringIO()
-        outcome, longrepr = PASSED, ""
-        instance = None
-        node = Node(nodeid, nodeid.split("::")[-1], name, func, cls, ctx.module, item.path, all_marks, self.config, case)
-        with _maybe_capture(self.capture, out), self._warnings(all_marks):
+
+        def result(outcome: str, longrepr: str) -> dict:
+            return self._result(node.nodeid, fn.item, outcome, start, longrepr=longrepr, output=out.getvalue())
+
+        with _maybe_capture(self.capture, out), self._warnings(marks):
             try:
-                skip = self._skip_reason(node, all_marks, ctx)
-                xfail = self._xfail(node, all_marks, ctx) if skip is None else None
+                skip = self._skip_reason(node, marks)
+                xfail = self._xfail(node, marks) if skip is None else None
             except Exception as e:  # noqa: BLE001 - a skipif or xfail condition that fails
-                return self._result(nodeid, item, ERROR, start, longrepr=_format_exc(e, "setup"), output=out.getvalue())
+                return result(ERROR, _format_exc(e, "setup"))
             if skip is not None:
-                return self._result(nodeid, item, SKIPPED, start, longrepr=skip, output=out.getvalue())
+                return result(SKIPPED, skip)
             if xfail is not None and not xfail["run"]:
-                return self._result(nodeid, item, XFAILED, start, longrepr=xfail["reason"], output=out.getvalue())
-            run = None
-            exc_info: BaseException | None = None
+                return result(XFAILED, xfail["reason"])
+            outcome, longrepr = PASSED, ""
+            exc: BaseException | None = None
+            when = "setup"
             try:
-                if cls is not None:
-                    instance = cls()
-                    bound = func if static else func.__get__(instance)
-                else:
-                    bound = func
-                run = _CaseRun(self, ctx, node, case, lookup, closure, instance)
-                for n in closure:
-                    if n not in direct and (n in lookup.defs or n == "request"):
-                        run.get(n)
-                kwargs = {a: run.get(a) for a in argnames}
+                run, func, kwargs = self._set_up(fn, node, case)
+                when = "call"
+                self._invoke(func, kwargs, run)
+            except KeyboardInterrupt:
+                raise
             except BaseException as e:  # noqa: BLE001
-                if isinstance(e, KeyboardInterrupt):
-                    raise
-                outcome, longrepr, exc_info = self._setup_outcome(e)
-            if outcome == PASSED:
-                try:
-                    self._invoke(bound, kwargs, run, closure, node)
-                except BaseException as e:  # noqa: BLE001
-                    if isinstance(e, KeyboardInterrupt):
-                        raise
-                    exc_info = e
-                    kind = _outcome_kind(e)
-                    if kind == "exit":
-                        raise KeyboardInterrupt from e
-                    outcome = kind or FAILED
-                    longrepr = str(e) if kind in (SKIPPED, XFAILED) else _format_exc(e, "call")
-            if xfail is None and len(node.own_markers) > len(all_marks):
+                exc = e
+                outcome, longrepr = self._went_wrong(e, when)
+            if xfail is None and len(node.own_markers) > len(marks):
                 # As in pytest: a fixture or the test may have added an xfail mark while running.
-                xfail = self._xfail(node, node.own_markers, ctx)
+                xfail = self._xfail(node, node.own_markers)
             if xfail is not None and outcome in (PASSED, FAILED, ERROR):
-                outcome, longrepr = self._apply_xfail(xfail, outcome, longrepr, exc_info)
+                outcome, longrepr = self._apply_xfail(xfail, outcome, longrepr, exc)
             errors = self.manager.finish("function")
+            raise_if_interrupted(errors)
             if errors and outcome in (PASSED, SKIPPED, XFAILED, XPASSED):
                 outcome = ERROR
                 longrepr = "\n".join(_format_exc(e, "teardown") for e in errors)
-        return self._result(nodeid, item, outcome, start, longrepr=longrepr, output=out.getvalue())
+        return result(outcome, longrepr)
 
-    def _setup_outcome(self, e: BaseException):
+    def _set_up(self, fn: _Function, node: Node, case: Case) -> tuple[_CaseRun, Any, dict[str, Any]]:
+        """Set up a case's fixtures. Returns its run, what to call and the arguments to call it with."""
+        instance = fn.cls() if fn.cls is not None else None
+        run = _CaseRun(self, fn, node, case, instance)
+        for name in fn.closure:
+            if name not in fn.direct and (name in fn.lookup.defs or name == "request"):
+                run.get(name)
+        func = fn.func if fn.cls is None or fn.static else fn.func.__get__(instance)
+        return run, func, {name: run.get(name) for name in fn.argnames}
+
+    def _went_wrong(self, e: BaseException, when: str) -> tuple[str, str]:
+        """(outcome, text) for what a test's setup or call raised, which may be a skip."""
         kind = _outcome_kind(e)
-        if kind == SKIPPED:
-            return SKIPPED, str(e), e
-        if kind == XFAILED:
-            return XFAILED, str(e), e
         if kind == "exit":
             raise KeyboardInterrupt from e
-        return ERROR, _format_exc(e, "setup"), e
+        if kind in (SKIPPED, XFAILED):
+            return kind, str(e)
+        return ERROR if when == "setup" else FAILED, _format_exc(e, when)
 
-    def _invoke(self, func, kwargs, run, closure, node) -> None:
-        if inspect.iscoroutinefunction(func) or inspect.iscoroutinefunction(getattr(func, "__func__", None)):
-            if "anyio_backend" in closure:
-                from anyio.pytest_plugin import extract_backend_and_options, get_runner
+    def _invoke(self, func, kwargs: dict[str, Any], run: _CaseRun) -> None:
+        is_async = inspect.iscoroutinefunction(func) or inspect.iscoroutinefunction(getattr(func, "__func__", None))
+        if is_async and "anyio_backend" in run.closure:
+            from anyio.pytest_plugin import extract_backend_and_options, get_runner
 
-                backend = run.get("anyio_backend")
-                name, options = extract_backend_and_options(backend)
-                with get_runner(name, options) as runner:
-                    runner.run_test(func, kwargs)
-                return
-            import asyncio
-
-            asyncio.run(func(**kwargs))
+            name, options = extract_backend_and_options(run.get("anyio_backend"))
+            with get_runner(name, options) as runner:
+                runner.run_test(func, kwargs)
             return
         result = func(**kwargs)
         if inspect.iscoroutine(result):
@@ -1593,33 +1594,30 @@ class CompatExecutor(Executor):
 
     # --- marks that decide whether a test runs ---
 
-    def _eval(self, cond, node, ctx) -> bool:
+    def _eval(self, cond, node: Node) -> bool:
         if isinstance(cond, str):
-            import os as _os
             import platform
 
-            namespace = {"os": _os, "sys": sys, "platform": platform, "config": self.config}
-            namespace.update(vars(ctx.module))
+            namespace = {"os": os, "sys": sys, "platform": platform, "config": self.config, **vars(node.module)}
             return bool(eval(cond, namespace))  # noqa: S307 - pytest does the same
         return bool(cond)
 
-    def _skip_reason(self, node, marks, ctx) -> str | None:
+    def _skip_reason(self, node: Node, marks: list) -> str | None:
         for m in marks:
             if m.name == "skip":
                 return m.kwargs.get("reason", m.args[0] if m.args else "unconditional skip")
             if m.name == "skipif":
-                conds = m.args or ([m.kwargs["condition"]] if "condition" in m.kwargs else [True])
-                for cond in conds:
-                    if self._eval(cond, node, ctx):
+                for cond in _mark_conditions(m) or [True]:
+                    if self._eval(cond, node):
                         return m.kwargs.get("reason", f"condition: {cond}" if isinstance(cond, str) else "")
         return None
 
-    def _xfail(self, node, marks, ctx) -> dict | None:
+    def _xfail(self, node: Node, marks: list) -> dict | None:
         for m in marks:
             if m.name != "xfail":
                 continue
-            conds = m.args or ([m.kwargs["condition"]] if "condition" in m.kwargs else [])
-            if conds and not any(self._eval(c, node, ctx) for c in conds):
+            conds = _mark_conditions(m)
+            if conds and not any(self._eval(c, node) for c in conds):
                 continue
             return {
                 "reason": m.kwargs.get("reason", ""),
@@ -1681,99 +1679,107 @@ def compat_paths(paths: list[str], root: str) -> list[str]:
     return [os.path.relpath(p, root) for p in testpaths]
 
 
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 # Statements with a body that runs as the module is imported.
 _BLOCKS = (ast.If, ast.Try, ast.TryStar, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)
 
 
-def _scan(path: str, func_prefixes, class_prefixes) -> tuple[list[tuple[str, int, bool]], bool, _Marked | None]:
-    """Tests (functions and classes) in a file, whether it may use a module/class fixture,
-    and the marks that may be an ``xdist_group`` (None if there are none)."""
-    try:
-        with open(path, "rb") as f:
-            tree = ast.parse(f.read(), filename=path)
-    except (OSError, SyntaxError) as e:  # reported when the file is imported
-        return [("<module>", getattr(e, "lineno", None) or 1, False)], False, None
-    found: list[tuple[str, int, bool]] = []
-    high_scope = False
-    marked = _Marked()
+class _FileScan:
+    """What discovery reads from one file, without importing it."""
 
-    def visit(body):
-        nonlocal high_scope
-        for node in body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if node.name.startswith(func_prefixes) and not _is_fixture(node):
-                    found.append((node.name, node.lineno, False))
-                    marked.add(node.name, node.decorator_list)
-                high_scope = high_scope or any(_high_scope_fixture(d) for d in node.decorator_list)
-            elif isinstance(node, ast.ClassDef):
-                if node.name.startswith(class_prefixes):
-                    found.append((node.name, node.lineno, True))
-                    marked.add(node.name, node.decorator_list)
-                    for sub in node.body:  # a class runs on one worker, so one grouped method groups it
-                        if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                            marked.add(node.name, sub.decorator_list)
-                        else:
-                            marked.add(node.name, _pytestmark(sub))
-                for sub in node.body:
-                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        high_scope = high_scope or any(_high_scope_fixture(d) for d in sub.decorator_list)
-            elif isinstance(node, _BLOCKS):  # whatever a block defines is still module level
-                visit(node.body)
-                visit(getattr(node, "orelse", ()))
-                for h in getattr(node, "handlers", ()):
-                    visit(h.body)
-                visit(getattr(node, "finalbody", ()))
-            elif isinstance(node, ast.Match):
-                for case in node.cases:
-                    visit(case.body)
-            elif isinstance(node, ast.ImportFrom):
-                for alias in node.names:  # pytest also runs tests imported into a module
-                    local = alias.asname or alias.name
-                    if local.startswith(func_prefixes) or local.startswith(class_prefixes):
-                        found.append((local, node.lineno, local.startswith(class_prefixes)))
-            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-                marked.add(None, _pytestmark(node))
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                for t in targets:
-                    if isinstance(t, ast.Name) and t.id.startswith(func_prefixes) and isinstance(node.value, ast.Name):
-                        found.append((t.id, node.lineno, False))  # test_x = some_other_test
-
-    visit(tree.body)
-    seen: set[str] = set()
-    unique = []
-    for entry in found:
-        if entry[0] not in seen:
-            seen.add(entry[0])
-            unique.append(entry)
-    if not marked.marks:
-        return unique, high_scope, None
-    marked.tree = tree  # only now: visit() refers to itself, so what it uses isn't freed right away
-    return unique, high_scope, marked
-
-
-class _Marked:
-    """Marks in a file that may put a test in an ``xdist_group``: ``marks`` holds
-    (test name, expression) pairs, with None for the whole module's ``pytestmark``."""
-
-    __slots__ = ("tree", "marks")
-
-    def __init__(self):
-        self.tree: ast.Module | None = None
+    def __init__(self, path: str, func_prefixes: tuple[str, ...] = (), class_prefixes: tuple[str, ...] = ()):
+        self.func_prefixes = func_prefixes
+        self.class_prefixes = class_prefixes
+        self.high_scope = False  # whether it may define a module, class or package fixture
+        # (test name, expression) for marks that may put a test in an ``xdist_group``;
+        # the name is None for the whole module's ``pytestmark``.
         self.marks: list[tuple[str | None, ast.expr]] = []
+        self.tree: ast.Module | None = None  # kept only to look those marks up
+        self._tests: dict[str, tuple[str, int, bool]] = {}
+        try:
+            with open(path, "rb") as f:
+                tree = ast.parse(f.read(), filename=path)
+        except (OSError, SyntaxError) as e:  # reported when the file is imported
+            self._add_test("<module>", getattr(e, "lineno", None) or 1)
+            return
+        self._visit(tree.body)
+        if self.marks:
+            self.tree = tree
 
-    def add(self, name: str | None, exprs) -> None:
+    @property
+    def tests(self) -> list[tuple[str, int, bool]]:
+        """(name, lineno, is_class) of each test function and class."""
+        return list(self._tests.values())
+
+    def _add_test(self, name: str, lineno: int, is_class: bool = False) -> None:
+        self._tests.setdefault(name, (name, lineno, is_class))
+
+    def _add_marks(self, name: str | None, exprs) -> None:
         for e in exprs:
             # A call to something else (@pytest.mark.parametrize(...), @patch(...)) isn't a shared mark.
             if not isinstance(e, ast.Call) or _xdist_group(e):
                 self.marks.append((name, e))
+
+    def _visit(self, body) -> None:
+        for node in body:
+            if isinstance(node, _FUNCTIONS):
+                self._visit_function(node)
+            elif isinstance(node, ast.ClassDef):
+                self._visit_class(node)
+            elif isinstance(node, _BLOCKS):  # whatever a block defines is still module level
+                self._visit(node.body)
+                self._visit(getattr(node, "orelse", ()))
+                for handler in getattr(node, "handlers", ()):
+                    self._visit(handler.body)
+                self._visit(getattr(node, "finalbody", ()))
+            elif isinstance(node, ast.Match):
+                for case in node.cases:
+                    self._visit(case.body)
+            elif isinstance(node, ast.ImportFrom):
+                for alias in node.names:  # pytest also runs tests imported into a module
+                    local = alias.asname or alias.name
+                    is_class = local.startswith(self.class_prefixes)
+                    if is_class or local.startswith(self.func_prefixes):
+                        self._add_test(local, node.lineno, is_class)
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                self._add_marks(None, _pytestmark(node))
+                if isinstance(node.value, ast.Name):  # test_x = some_other_test
+                    for name in _assigned_names(node):
+                        if name.startswith(self.func_prefixes):
+                            self._add_test(name, node.lineno)
+
+    def _visit_function(self, node) -> None:
+        if node.name.startswith(self.func_prefixes) and not _is_fixture(node):
+            self._add_test(node.name, node.lineno)
+            self._add_marks(node.name, node.decorator_list)
+        self._look_for_high_scope(node)
+
+    def _visit_class(self, node: ast.ClassDef) -> None:
+        is_test = node.name.startswith(self.class_prefixes)
+        if is_test:
+            self._add_test(node.name, node.lineno, is_class=True)
+            self._add_marks(node.name, node.decorator_list)
+        for sub in node.body:
+            is_method = isinstance(sub, _FUNCTIONS)
+            if is_method:
+                self._look_for_high_scope(sub)
+            if is_test:  # a class runs on one worker, so one grouped method groups it
+                self._add_marks(node.name, sub.decorator_list if is_method else _pytestmark(sub))
+
+    def _look_for_high_scope(self, node) -> None:
+        self.high_scope = self.high_scope or any(_high_scope_fixture(d) for d in node.decorator_list)
+
+
+def _assigned_names(node: ast.Assign | ast.AnnAssign) -> list[str]:
+    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    return [t.id for t in targets if isinstance(t, ast.Name)]
 
 
 def _pytestmark(node) -> list:
     """The marks in ``pytestmark = ...``, in a module or a class; [] for any other statement."""
     if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
         return []
-    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-    if not any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in targets):
+    if "pytestmark" not in _assigned_names(node):
         return []
     return node.value.elts if isinstance(node.value, (ast.List, ast.Tuple)) else [node.value]
 
@@ -1788,31 +1794,19 @@ def _xdist_group(expr: ast.expr) -> tuple[str, ...]:
         value = expr.args[0] if expr.args else next((k.value for k in expr.keywords if k.arg == "name"), None)
     if value is None:
         return ("default",)  # as pytest-xdist names it
-    return (_constant_names(value),)
+    return (_constant_name(value),)
 
 
 def _is_fixture(node) -> bool:
-    for d in node.decorator_list:
-        target = d.func if isinstance(d, ast.Call) else d
-        name = target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", None)
-        if name == "fixture":
-            return True
-    return False
+    return any(_call_name(d) == "fixture" for d in node.decorator_list)
 
 
 def _high_scope_fixture(decorator) -> bool:
-    if not isinstance(decorator, ast.Call):
+    scope = _keyword(decorator, "scope") if _call_name(decorator) == "fixture" else None
+    if scope is None:
         return False
-    func = decorator.func
-    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
-    if name != "fixture":
-        return False
-    for kw in decorator.keywords:
-        if kw.arg == "scope":
-            if isinstance(kw.value, ast.Constant):
-                return kw.value.value in _HIGH_SCOPES
-            return True
-    return False
+    # A computed scope may be one of them.
+    return scope.value in _HIGH_SCOPES if isinstance(scope, ast.Constant) else True
 
 
 def _walk(directory: str, file_patterns, norecurse, seen: set | None = None) -> Iterator[str]:
@@ -1843,82 +1837,102 @@ def _walk(directory: str, file_patterns, norecurse, seen: set | None = None) -> 
 def compat_test_file(root: str | None = None):
     """A ``name -> bool`` that says whether a file name is a test file under the ini's python_files."""
     _, _, ini = find_ini(os.path.abspath(root or os.getcwd()))
-    patterns = _ini_list(ini.get("python_files")) or INI_DEFAULTS["python_files"]
+    patterns = _ini_names(ini, "python_files")
     return lambda name: any(fnmatch.fnmatch(name, p) for p in patterns)
 
 
-def iter_compat_files(paths: list[str], root: str | None = None) -> Iterator[tuple[str, str, list, Any, Any]]:
-    """(path, relpath, tests, high, grouped) for each test file: tests are (name, lineno, is_class).
+class _Suite:
+    """The settings discovery needs, and what it has read that several files share."""
 
-    ``high()`` says whether the file may use a module, class or package fixture
-    (its own or from a conftest.py), so a run keeps it on one worker. It's a
-    function so the conftest.py files are only read when a run asks. So is
-    ``grouped()``, the names of the tests marked ``pytest.mark.xdist_group``.
-    """
-    root = os.path.abspath(root or os.getcwd())
-    ini_root, _, ini = find_ini(root)
-    file_patterns = _ini_list(ini.get("python_files")) or INI_DEFAULTS["python_files"]
-    func_prefixes = tuple(_ini_list(ini.get("python_functions")) or INI_DEFAULTS["python_functions"])
-    class_prefixes = tuple(_ini_list(ini.get("python_classes")) or INI_DEFAULTS["python_classes"])
-    norecurse = _ini_list(ini.get("norecursedirs"))
-    by_dir: dict[str, bool] = {}
+    def __init__(self, root: str | None):
+        self.root = os.path.abspath(root or os.getcwd())
+        self.ini_root, _, ini = find_ini(self.root)
+        self.file_patterns = _ini_names(ini, "python_files")
+        self.func_prefixes = tuple(_ini_names(ini, "python_functions"))
+        self.class_prefixes = tuple(_ini_names(ini, "python_classes"))
+        self.norecurse = _ini_list(ini.get("norecursedirs"))
+        self.pythonpath = tuple(os.path.join(self.ini_root, p) for p in _ini_list(ini.get("pythonpath")))
+        self._high_dirs: dict[str, bool] = {}
+        self._marks = None
 
-    def conftest_high(directory: str) -> bool:
-        if directory not in by_dir:
-            by_dir[directory] = any(_scan(c, (), ())[1] for c in _conftests_between(ini_root, directory))
-        return by_dir[directory]
-
-    marks = None
-
-    def groups(path: str, tests: list, marked: _Marked | None) -> set[str]:
-        nonlocal marks
-        if marked is None:
-            return set()
-        if marks is None:
-            from ok.marks import Marks
-
-            pythonpath = tuple(os.path.join(ini_root, p) for p in _ini_list(ini.get("pythonpath")))
-            marks = Marks(ini_root, _xdist_group, pythonpath)
-        found = {name for name, expr in marked.marks if marks.names(expr, path, marked.tree)}
-        return {name for name, _, _ in tests} if None in found else found
-
-    def files():
+    def files(self, paths: list[str]) -> Iterator[str]:
         for p in paths:
             p = os.path.abspath(p)
             if os.path.isfile(p):
                 yield p
             elif os.path.isdir(p):
-                yield from _walk(p, file_patterns, norecurse)
+                yield from _walk(p, self.file_patterns, self.norecurse)
             else:
                 raise FileNotFoundError(p)
 
-    for path in files():
-        tests, high, marked = _scan(path, func_prefixes, class_prefixes)
-        if tests:
-            yield path, os.path.relpath(path, root), tests, (
-                lambda high=high, d=os.path.dirname(path): high or conftest_high(d)
-            ), lambda path=path, tests=tests, marked=marked: groups(path, tests, marked)
+    def conftests_have_high_scope(self, directory: str) -> bool:
+        if directory not in self._high_dirs:
+            conftests = conftests_between(self.ini_root, directory)
+            self._high_dirs[directory] = any(_FileScan(c).high_scope for c in conftests)
+        return self._high_dirs[directory]
+
+    @property
+    def marks(self):
+        if self._marks is None:
+            from ok.marks import Marks
+
+            self._marks = Marks(self.ini_root, _xdist_group, self.pythonpath)
+        return self._marks
 
 
-def iter_compat_batches(paths: list[str], keyword: str | None = None, root: str | None = None) -> Iterator[tuple[Item | list[Item], bool]]:
+class CompatFile:
+    """A test file: its ``tests`` are (name, lineno, is_class).
+
+    What only a run needs is in methods, so listing doesn't read any conftest.py for it.
+    """
+
+    def __init__(self, suite: _Suite, path: str):
+        self.suite = suite
+        self.path = path
+        self.relpath = os.path.relpath(path, suite.root)
+        self._scan = _FileScan(path, suite.func_prefixes, suite.class_prefixes)
+        self.tests = self._scan.tests
+
+    def keep_together(self) -> bool:
+        """Whether it may use a module, class or package fixture, its own or a conftest.py's."""
+        return self._scan.high_scope or self.suite.conftests_have_high_scope(os.path.dirname(self.path))
+
+    def grouped(self) -> set[str]:
+        """Names of the tests marked ``pytest.mark.xdist_group``."""
+        scan = self._scan
+        if not scan.marks:
+            return set()
+        found = {name for name, expr in scan.marks if self.suite.marks.names(expr, self.path, scan.tree)}
+        return {name for name, _, _ in self.tests} if None in found else found
+
+
+def iter_compat_files(paths: list[str], root: str | None = None) -> Iterator[CompatFile]:
+    """Each test file that has tests."""
+    suite = _Suite(root)
+    for path in suite.files(paths):
+        file = CompatFile(suite, path)
+        if file.tests:
+            yield file
+
+
+def iter_compat_batches(
+    paths: list[str], keyword: str | None = None, root: str | None = None
+) -> Iterator[tuple[Item | list[Item], bool]]:
     """Like ``discover.iter_batches`` but finds pytest-style tests, including ``Test*`` classes.
 
     Tests in any ``xdist_group`` go to the worker that runs resource tests,
     one at a time. pytest-xdist does this only with ``--dist loadgroup``, and
     can run different groups at the same time.
     """
-    for path, rel, tests, high, grouped in iter_compat_files(paths, root):
-        items = []
-        for name, lineno, is_class in tests:
-            it = Item(path, name, lineno, rel)
-            if keyword and keyword not in it.nodeid:
-                continue
-            items.append(it)
+    for file in iter_compat_files(paths, root):
+        items = [Item(file.path, name, lineno, file.relpath) for name, lineno, _is_class in file.tests]
+        if keyword:
+            items = [item for item in items if keyword in item.nodeid]
         if not items:
             continue
-        groups = grouped()
-        if high():
-            yield items, any(i.name in groups for i in items)
+        groups = file.grouped()
+        if file.keep_together():
+            yield items, any(item.name in groups for item in items)
         else:
             for item in items:
                 yield item, item.name in groups

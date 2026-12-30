@@ -15,6 +15,7 @@ from __future__ import annotations
 import ast
 import fnmatch
 import os
+
 TYPE_CHECKING = False  # typing costs ~5ms to import; only type checkers need it
 
 if TYPE_CHECKING:
@@ -22,7 +23,6 @@ if TYPE_CHECKING:
 
 SKIP_DIRS = {"__pycache__", "node_modules", "venv", "build", "dist", "site-packages"}
 FILE_PATTERNS = ("test_*.py", "*_test.py")
-
 
 #: ``Item.lineno`` of a test that was asked for by id but isn't in its file.
 NOT_FOUND = 0
@@ -62,25 +62,6 @@ def split_nodeid(nodeid: str) -> tuple[str, str | None, str | None]:
     if bracket and case.endswith("]"):
         return path, name, case[:-1]
     return path, rest, None
-
-
-def _selected(path: str, tests: list, select: dict | None) -> list[tuple[str, int, frozenset | None]]:
-    """(name, lineno, cases) for the tests of one file, keeping only those asked for by id.
-
-    ``select`` maps an absolute file path to ``{test name: set of case ids or
-    None}``; a file not in it runs whole. A name asked for that the file
-    doesn't have still gets an entry (lineno ``NOT_FOUND``) so it is reported.
-    """
-    wanted = select.get(path) if select else None  # tests run in file order, not the order asked
-    if wanted is None:
-        return [(t.name, t.lineno, None) for t in tests]
-    picked = [(t.name, t.lineno, _frozen(wanted[t.name])) for t in tests if t.name in wanted]
-    found = {t.name for t in tests}
-    return picked + [(name, NOT_FOUND, _frozen(cases)) for name, cases in wanted.items() if name not in found]
-
-
-def _frozen(cases) -> frozenset | None:
-    return None if cases is None else frozenset(cases)
 
 
 def is_test_file(filename: str) -> bool:
@@ -128,7 +109,7 @@ UNKNOWN = "?"  # a resource name discovery can't read (computed); still a resour
 class _Test:
     __slots__ = ("name", "lineno", "node", "resources", "unknown")
 
-    def __init__(self, name, lineno, node, resources, unknown=()):
+    def __init__(self, name, lineno, node=None, resources=(), unknown=()):
         # The ast node is kept so argument names are read only when a resource is in play.
         self.name, self.lineno, self.node, self.resources = name, lineno, node, resources
         self.unknown = unknown  # decorators that may be a shared mark defined elsewhere (see marks.py)
@@ -158,7 +139,7 @@ def _scan(path: str) -> _FileInfo:
             tree = ast.parse(f.read(), filename=path)
     except (OSError, SyntaxError) as e:
         # Let the worker hit the error on import, so it is reported like any other.
-        return _FileInfo([_Test("<module>", getattr(e, "lineno", None) or 1, None, ())])
+        return _FileInfo([_Test("<module>", getattr(e, "lineno", None) or 1)])
     tests = []
     fixtures = {}
     has_module_fixture = False
@@ -186,7 +167,7 @@ def _scan(path: str) -> _FileInfo:
 def _resource_mark(expr: ast.expr) -> tuple[str, ...]:
     """The names in ``ok.resource("a", "b")``; () for any other expression."""
     if isinstance(expr, ast.Call) and _call_name(expr) == "resource":
-        return tuple(_constant_names(a) for a in expr.args) or (UNKNOWN,)
+        return tuple(_constant_name(a) for a in expr.args) or (UNKNOWN,)
     return ()
 
 
@@ -212,9 +193,7 @@ def _call_name(decorator: ast.expr) -> str | None:
 def _argnames(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, ...]:
     """Parameters without defaults, the ones ok fills from fixtures (same rule as the executor)."""
     a = node.args
-    positional = a.args[: len(a.args) - len(a.defaults)] if a.defaults else a.args
-    if len(a.defaults) > len(a.args):  # defaults that reach into positional-only args
-        positional = []
+    positional = a.args[: max(0, len(a.args) - len(a.defaults))]  # defaults can reach into positional-only args
     kwonly = [arg for arg, default in zip(a.kwonlyargs, a.kw_defaults) if default is None]
     return tuple(arg.arg for arg in positional) + tuple(arg.arg for arg in kwonly)
 
@@ -229,12 +208,12 @@ def _keyword(decorator: ast.expr, name: str) -> ast.expr | None:
 
 def _fixture_name(decorator: ast.expr, default: str) -> str:
     value = _keyword(decorator, "name")
-    if isinstance(value, ast.Constant) and isinstance(value.value, str):
-        return value.value
-    return default
+    name = UNKNOWN if value is None else _constant_name(value)
+    return default if name == UNKNOWN else name
 
 
-def _constant_names(value: ast.expr) -> str:
+def _constant_name(value: ast.expr) -> str:
+    """The string ``value`` spells out, or UNKNOWN if it is anything else."""
     if isinstance(value, ast.Constant) and isinstance(value.value, str):
         return value.value
     return UNKNOWN
@@ -245,8 +224,8 @@ def _fixture_resources(decorator: ast.expr) -> tuple[str, ...]:
     if value is None or (isinstance(value, ast.Constant) and value.value is None):
         return ()
     if isinstance(value, (ast.Tuple, ast.List, ast.Set)):
-        return tuple(_constant_names(v) for v in value.elts)
-    return (_constant_names(value),)
+        return tuple(_constant_name(v) for v in value.elts)
+    return (_constant_name(value),)
 
 
 def _is_module_fixture(decorator: ast.expr) -> bool:
@@ -257,6 +236,23 @@ def _is_module_fixture(decorator: ast.expr) -> bool:
     if isinstance(value, ast.Constant):
         return value.value == "module"
     return True  # computed scope: assume module, so the module's tests stay together
+
+
+def _selected(path: str, tests: list[_Test], select: dict | None) -> list[tuple[_Test, frozenset | None]]:
+    """(test, case ids) for the tests of one file, keeping only those asked for by id.
+
+    ``select`` maps an absolute file path to ``{test name: set of case ids or
+    None}``; a file not in it runs whole. A name asked for that the file
+    doesn't have still gets an entry (lineno ``NOT_FOUND``) so it is reported.
+    """
+    wanted = select.get(path) if select else None
+    if wanted is None:
+        return [(t, None) for t in tests]
+    found = {t.name for t in tests}
+    missing = [_Test(name, NOT_FOUND) for name in wanted if name not in found]
+    # Tests run in file order, not the order asked.
+    picked = [t for t in tests if t.name in wanted] + missing
+    return [(t, None if wanted[t.name] is None else frozenset(wanted[t.name])) for t in picked]
 
 
 def _test_resources(test: _Test, fixtures: dict[str, tuple]) -> set[str]:
@@ -275,8 +271,8 @@ def _test_resources(test: _Test, fixtures: dict[str, tuple]) -> set[str]:
     return found
 
 
-def _conftests_between(root: str, directory: str) -> list[str]:
-    """conftest.py files from a test file's directory up to root, same walk as the executor."""
+def conftests_between(root: str, directory: str) -> list[str]:
+    """The conftest.py files that apply to test files in ``directory``: the root's first, the closest last."""
     found = []
     d = directory
     while True:
@@ -286,7 +282,21 @@ def _conftests_between(root: str, directory: str) -> list[str]:
         if d == root or os.path.dirname(d) == d or not d.startswith(root):
             break
         d = os.path.dirname(d)
-    return found
+    return found[::-1]
+
+
+class _Conftests:
+    """What the conftest.py files that apply to one directory define, taken together."""
+
+    __slots__ = ("has_module_fixture", "fixtures", "has_resource")
+
+    def __init__(self, root: str, directory: str):
+        infos = [_scan(c) for c in conftests_between(root, directory)]
+        self.has_module_fixture = any(i.has_module_fixture for i in infos)
+        self.has_resource = any(i.has_resource for i in infos)
+        self.fixtures: dict[str, tuple] = {}
+        for info in infos:
+            self.fixtures.update(info.fixtures)  # the closest definition wins
 
 
 def iter_items(
@@ -295,8 +305,8 @@ def iter_items(
     root = root or os.getcwd()
     for path in iter_test_files(paths):
         rel = os.path.relpath(path, root)
-        for name, lineno, cases in _selected(path, _scan(path).tests, select):
-            item = Item(path, name, lineno, rel, cases)
+        for test, cases in _selected(path, _scan(path).tests, select):
+            item = Item(path, test.name, test.lineno, rel, cases)
             if keyword and keyword not in item.nodeid:
                 continue
             yield item
@@ -320,57 +330,38 @@ def iter_batches(
     ``select`` keeps only the tests (and cases) asked for by id; see ``_selected``.
     """
     root = os.path.abspath(root or os.getcwd())
-    by_dir: dict[str, tuple[bool, dict, bool]] = {}
+    by_dir: dict[str, _Conftests] = {}  # a stat per file and directory above it would add up
     marks = None
-
-    def conftest_info(directory: str) -> tuple[bool, dict, bool]:
-        """(any module fixture, fixtures by name with the closest conftest winning, any resource)."""
-        # Cached per directory: a stat per file in a feeder thread costs GIL switches.
-        if directory not in by_dir:
-            module, fixtures, resource = False, {}, False
-            for c in reversed(_conftests_between(root, directory)):  # root first, closest last
-                info = _scan(c)
-                module = module or info.has_module_fixture
-                fixtures.update(info.fixtures)
-                resource = resource or info.has_resource
-            by_dir[directory] = (module, fixtures, resource)
-        return by_dir[directory]
 
     for path in iter_test_files(paths):
         rel = os.path.relpath(path, root)
         info = _scan(path)
-        tests = info.tests
-        if select and path in select:
-            by_name = {t.name: t for t in tests}
-            picked = _selected(path, tests, select)
-            tests = [by_name.get(n) or _Test(n, NOT_FOUND, None, ()) for n, _, _ in picked]
-            cases_for = {n: c for n, _, c in picked}
-        else:
-            cases_for = None
-        if keyword:
-            tests = [t for t in tests if keyword in f"{rel}::{t.name}"]
-        if not tests:
+        picked = []
+        for test, cases in _selected(path, info.tests, select):
+            item = Item(path, test.name, test.lineno, rel, cases)
+            if not keyword or keyword in item.nodeid:
+                picked.append((test, item))
+        if not picked:
             continue
         if info.tree is not None:
             if marks is None:
                 from ok.marks import Marks
 
                 marks = Marks(root, _resource_mark)
-            for t in tests:
-                for d in t.unknown:
-                    t.resources += marks.names(d, path, info.tree)
-                info.has_resource = info.has_resource or bool(t.resources)
-        module_in_conftest, conftest_fixtures, resource_in_conftest = conftest_info(os.path.dirname(path))
-        uses = set()
-        if info.has_resource or resource_in_conftest:
-            fixtures = {**conftest_fixtures, **info.fixtures}
-            uses = {t.name for t in tests if _test_resources(t, fixtures)}
-        if cases_for is None:
-            items = [Item(path, t.name, t.lineno, rel) for t in tests]
+            for test, _ in picked:
+                for d in test.unknown:
+                    test.resources += marks.names(d, path, info.tree)
+                info.has_resource = info.has_resource or bool(test.resources)
+        directory = os.path.dirname(path)
+        if directory not in by_dir:
+            by_dir[directory] = _Conftests(root, directory)
+        conftests = by_dir[directory]
+        uses: set[str] = set()  # names of the tests that use a resource
+        if info.has_resource or conftests.has_resource:
+            fixtures = {**conftests.fixtures, **info.fixtures}
+            uses = {test.name for test, _ in picked if _test_resources(test, fixtures)}
+        if info.has_module_fixture or conftests.has_module_fixture:
+            yield [item for _, item in picked], bool(uses)
         else:
-            items = [Item(path, t.name, t.lineno, rel, cases_for[t.name]) for t in tests]
-        if info.has_module_fixture or module_in_conftest:
-            yield items, bool(uses)
-        else:
-            for item in items:
+            for _, item in picked:
                 yield item, item.name in uses

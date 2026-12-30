@@ -24,12 +24,15 @@ from __future__ import annotations
 import os
 import sys
 from _thread import allocate_lock
+
 TYPE_CHECKING = False  # typing costs ~5ms to import; only type checkers need it
 
 if TYPE_CHECKING:
     from re import Pattern
     from types import FrameType, TracebackType
     from typing import Any
+
+from ok.api import Skipped, is_exception_types
 
 _OK_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -91,15 +94,21 @@ def format_failures(failures: list[dict]) -> str:
 # --- recording ----------------------------------------------------------------
 
 
+def in_ok(frame: FrameType) -> bool:
+    """Whether the frame is ok's own code, which tracebacks leave out."""
+    return frame.f_code.co_filename.startswith(_OK_DIR)
+
+
+def _shown(frame: FrameType) -> bool:
+    """User code that does not ask to be hidden."""
+    return not in_ok(frame) and not frame.f_locals.get("__tracebackhide__")
+
+
 def _user_frame(frame: FrameType | None) -> FrameType | None:
-    """The first frame outside ok that does not ask to be hidden."""
-    while frame is not None:
-        if not frame.f_code.co_filename.startswith(_OK_DIR) and not frame.f_locals.get(
-            "__tracebackhide__"
-        ):
-            return frame
+    """The first frame that is shown, going out from ``frame``."""
+    while frame is not None and not _shown(frame):
         frame = frame.f_back
-    return None
+    return frame
 
 
 def _log(message: str, frame: FrameType | None, with_locals: bool = False, lineno: int = 0) -> None:
@@ -126,11 +135,14 @@ def _log(message: str, frame: FrameType | None, with_locals: bool = False, linen
         entry["function"] = frame.f_code.co_name
         entry["source"] = linecache.getline(filename, lineno).strip()
         if with_locals:
-            entry["locals"] = [
-                (k, _safe_repr(v)) for k, v in frame.f_locals.items() if not k.startswith("@")
-            ]
+            entry["locals"] = shown_locals(frame)
     with record.lock:
         record.failures.append(entry)
+
+
+def shown_locals(frame: FrameType) -> list[tuple[str, str]]:
+    """(name, repr) of a frame's locals, without the hidden ones assert rewriting adds."""
+    return [(name, _safe_repr(value)) for name, value in frame.f_locals.items() if not name.startswith("@")]
 
 
 def _safe_repr(value: Any, limit: int = 200) -> str:
@@ -150,11 +162,8 @@ def _innermost(tb: TracebackType | None) -> tuple[FrameType | None, int]:
     """The deepest traceback entry in user code: its frame and line."""
     found: tuple[FrameType | None, int] = (None, 0)
     while tb is not None:
-        frame = tb.tb_frame
-        if not frame.f_code.co_filename.startswith(_OK_DIR) and not frame.f_locals.get(
-            "__tracebackhide__"
-        ):
-            found = (frame, tb.tb_lineno)
+        if _shown(tb.tb_frame):
+            found = (tb.tb_frame, tb.tb_lineno)
         tb = tb.tb_next
     return found
 
@@ -178,8 +187,6 @@ def _soft(exc_type: type[BaseException] | None) -> bool:
     ``ok.skip()``, KeyboardInterrupt, SystemExit and GeneratorExit keep their
     usual meaning inside a check block.
     """
-    from ok.api import Skipped
-
     return exc_type is not None and issubclass(exc_type, Exception) and not issubclass(exc_type, Skipped)
 
 
@@ -254,11 +261,7 @@ def raises(
     back holds the exception in ``.value``. For a failure that lets the test
     go on, put it inside a ``with check:`` block.
     """
-    if not (isinstance(expected, type) and issubclass(expected, BaseException)) and not (
-        isinstance(expected, tuple)
-        and expected
-        and all(isinstance(e, type) and issubclass(e, BaseException) for e in expected)
-    ):
+    if not is_exception_types(expected):
         raise TypeError(f"ok.raises() needs exception classes, got {expected!r}")
     if match is not None and not isinstance(match, str) and not hasattr(match, "search"):
         raise TypeError(f"ok.raises(match=...) takes a string or a compiled pattern, got {match!r}")

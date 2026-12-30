@@ -197,8 +197,10 @@ class XfailSpec:
         self.raises = raises
 
 
-def _is_exception_type(value: Any) -> bool:
-    return isinstance(value, type) and issubclass(value, BaseException)
+def is_exception_types(value: Any) -> bool:
+    """An exception class, or a tuple of one or more of them."""
+    types = value if isinstance(value, tuple) else (value,)
+    return bool(types) and all(isinstance(t, type) and issubclass(t, BaseException) for t in types)
 
 
 def xfail(
@@ -224,10 +226,8 @@ def xfail(
         raise TypeError('xfail needs a reason: use @ok.xfail("why it fails")')
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError(f"xfail needs a reason, a non-empty string; got {reason!r}")
-    if raises is not None:
-        types = raises if isinstance(raises, tuple) else (raises,)
-        if not types or not all(_is_exception_type(t) for t in types):
-            raise TypeError(f"xfail(raises=...) takes an exception class or a tuple of them; got {raises!r}")
+    if raises is not None and not is_exception_types(raises):
+        raise TypeError(f"xfail(raises=...) takes an exception class or a tuple of them; got {raises!r}")
     if isinstance(condition, str):
         raise TypeError(
             "xfail(condition=...) takes a bool, not a string; write the expression itself, "

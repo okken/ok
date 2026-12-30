@@ -556,6 +556,11 @@ def machine_info() -> dict:
 # --- writing the docs --------------------------------------------------------
 
 
+def ran(results: dict) -> list[dict]:
+    """The suites there are results for, in the order of SUITES."""
+    return [results["suites"][name] for name in SUITES if name in results["suites"]]
+
+
 def secs(s: float | None) -> str:
     if s is None:
         return "-"
@@ -590,10 +595,7 @@ def speedup(suite: dict) -> str:
 def short_table(results: dict) -> str:
     rows = ["| suite | tests | same outcome | pytest | pytest -n 4 | ok -n 0 | ok -n 4 |",
             "|---|---|---|---|---|---|---|"]
-    for name in SUITES:
-        s = results["suites"].get(name)
-        if not s:
-            continue
+    for s in ran(results):
         o = s["outcomes"]
         rows.append(f"| {s['title']} | {o['tests']:,} | {o['same']:,} | "
                     + " | ".join(mode_cell(s, m) for m in MODES) + " |")
@@ -605,16 +607,17 @@ def short_table(results: dict) -> str:
             f"[ok vs pytest on real projects' suites]({{doc}}).\n\n" + "\n".join(rows))
 
 
+def listing_cells(suite: dict) -> str:
+    t = suite["timings"]
+    return " | ".join(secs(t[m]["median"]) if m in t else "-" for m in LISTING_MODES)
+
+
 def short_listing_table(results: dict) -> str:
     """How long listing takes: what an editor waits for each time it reloads the tests."""
     rows = ["| suite | tests | pytest | ok, first time | ok, nothing changed |", "|---|---|---|---|---|"]
-    for name in SUITES:
-        s = results["suites"].get(name)
-        if not s or "listing" not in s:
-            continue
-        t = s["timings"]
-        cells = [secs(t[m]["median"]) if m in t else "-" for m in LISTING_MODES]
-        rows.append(f"| {s['title']} | {s['listing']['ok']:,} | " + " | ".join(cells) + " |")
+    for s in ran(results):
+        if "listing" in s:
+            rows.append(f"| {s['title']} | {s['listing']['ok']:,} | {listing_cells(s)} |")
     return "\n".join(rows)
 
 
@@ -634,6 +637,12 @@ def _counts(c: dict) -> str:
 
 
 def full_block(results: dict) -> str:
+    blocks = [run_block(results), outcomes_block(results), timings_block(results), listing_block(results)]
+    return "\n".join(block for block in blocks if block)
+
+
+def run_block(results: dict) -> str:
+    """What was run: the machine, ok's version and each project's commit."""
     out = []
     machines = {json.dumps(s["machine"], sort_keys=True) for s in results["suites"].values()}
     m = next(iter(results["suites"].values()))["machine"]
@@ -648,30 +657,24 @@ def full_block(results: dict) -> str:
     out.append("")
     out.append("| suite | commit | date | versions |")
     out.append("|---|---|---|---|")
-    for name in SUITES:
-        s = results["suites"].get(name)
-        if not s:
-            continue
+    for s in ran(results):
         vs = ", ".join(f"{k} {v}" for k, v in s["versions"].items() if v)
         url = f"{s['url']}/commit/{s['commit']}"
         out.append(f"| {s['title']} | [{s['commit'][:7]}]({url}) | {s['date'][:16].replace('T', ' ')} UTC | {vs} |")
+    return "\n".join(out)
 
-    out.append("\n### Outcomes\n")
+
+def outcomes_block(results: dict) -> str:
+    out = ["\n### Outcomes\n"]
     out.append("Each test's outcome under pytest, matched by node id with its outcome under `ok --pytest-compat -n 0`.\n")
     out.append("| suite | tests | same outcome | different | pytest | ok |")
     out.append("|---|---|---|---|---|---|")
-    for name in SUITES:
-        s = results["suites"].get(name)
-        if not s:
-            continue
+    for s in ran(results):
         o = s["outcomes"]
         out.append(f"| {s['title']} | {o['tests']:,} | {o['same']:,} | {o['different']:,} | "
                    f"{_counts(o['pytest'])} | {_counts(o['ok'])} |")
     notes = []
-    for name in SUITES:
-        s = results["suites"].get(name)
-        if not s:
-            continue
+    for s in ran(results):
         o = s["outcomes"]
         if o["ids_matched_by_function"]:
             notes.append(f"* {s['title']}: {o['ids_matched_by_function']} ids hold memory addresses or set order, "
@@ -684,36 +687,30 @@ def full_block(results: dict) -> str:
     if notes:
         out.append("")
         out.extend(notes)
+    return "\n".join(out)
 
-    out.append("\n### Timings\n")
+
+def timings_block(results: dict) -> str:
+    out = ["\n### Timings\n"]
     out.append(f"Wall time of the whole command, median of {_rounds(results)} runs after a warm-up run.\n")
     out.append("| suite | " + " | ".join(MODES) + " | fastest ok vs pytest |")
     out.append("|---|" + "---|" * (len(MODES) + 1))
-    for name in SUITES:
-        s = results["suites"].get(name)
-        if not s:
-            continue
+    for s in ran(results):
         out.append(f"| {s['title']} | " + " | ".join(mode_cell(s, m) for m in MODES) + f" | {speedup(s)} |")
     out.append("\nTime to the first test result:\n")
     out.append("| suite | `pytest --collect-only` | ok's first result (`ok -n 0`) |")
     out.append("|---|---|---|")
-    for name in SUITES:
-        s = results["suites"].get(name)
-        if not s:
-            continue
+    for s in ran(results):
         t = s["timings"]
         collect, first = t.get("pytest --collect-only"), t.get("ok -n 0")
         out.append(f"| {s['title']} | {secs(collect['median'] if collect else None)} | "
                    f"{secs(first['first_result'] if first else None)} |")
-    block = listing_block(results)
-    if block:
-        out.append(block)
     return "\n".join(out)
 
 
 def listing_block(results: dict) -> str:
     """Listing tests: the same ids under both runners, and how long each takes."""
-    suites = [results["suites"][n] for n in SUITES if n in results["suites"]]
+    suites = ran(results)
     if not any("listing" in s for s in suites):
         return ""  # results from before the script checked listing
     out = ["\n### Listing tests\n",
@@ -728,9 +725,7 @@ def listing_block(results: dict) -> str:
         li = s.get("listing")
         if not li:
             continue
-        t = s["timings"]
-        cells = [secs(t[m]["median"]) if m in t else "-" for m in LISTING_MODES]
-        out.append(f"| {s['title']} | {li['pytest']:,} | {li['ok']:,} | {li['same']:,} | " + " | ".join(cells) + " |")
+        out.append(f"| {s['title']} | {li['pytest']:,} | {li['ok']:,} | {li['same']:,} | {listing_cells(s)} |")
         if li["ids_matched_by_function"]:
             notes.append(f"* {s['title']}: {li['ids_matched_by_function']} ids hold memory addresses or set order; "
                          "they are matched by counting ids per test function.")

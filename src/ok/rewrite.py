@@ -180,20 +180,12 @@ def _dont_rewrite(tree: ast.Module) -> bool:
 
 def rewrite_tree(tree: ast.Module) -> None:
     """Rewrite every assert in the module, at any depth, in place."""
-    has_assert = False
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assert):
-            has_assert = True
-            break
-    if not has_assert:
+    if not any(isinstance(node, ast.Assert) for node in ast.walk(tree)):
         return
     _rewrite_bodies(tree)
     # ``import ok.rewrite as @ok_rewrite`` after the docstring and __future__ imports.
-    pos = 0
     body = tree.body
-    if body and isinstance(body[0], ast.Expr) and isinstance(getattr(body[0], "value", None), ast.Constant):
-        if isinstance(body[0].value.value, str):
-            pos = 1
+    pos = 1 if ast.get_docstring(tree, clean=False) is not None else 0
     while pos < len(body) and isinstance(body[pos], ast.ImportFrom) and body[pos].module == "__future__":
         pos += 1
     lineno = body[pos].lineno if pos < len(body) else 1
@@ -276,6 +268,27 @@ class _AssertRewriter:
         self.stmts.append(ast.Assign([ast.Name(name, ast.Store())], value))
         return ast.Name(name, ast.Load()), ("t", name)
 
+    def one_by_one(self, steps, go_on_if) -> tuple[ast.Name, tuple, str]:
+        """Evaluate ``steps`` in turn, each only if the one before it allows that.
+
+        A step is a function that evaluates its operands (into ``self.stmts``)
+        and returns the expression for its value. ``go_on_if`` turns the last
+        value into the condition for going on. Returns (expression for the
+        value, ref to it, name of the temp that counts the steps that ran).
+        """
+        res, ran = self.temp(), self.temp()
+        outer = self.stmts
+        for i, step in enumerate(steps):
+            if i:
+                inner: list[ast.stmt] = []
+                self.stmts.append(ast.If(go_on_if(ast.Name(res, ast.Load())), inner, []))
+                self.stmts = inner
+            value = step()
+            self.stmts.append(ast.Assign([ast.Name(res, ast.Store())], value))
+            self.stmts.append(ast.Assign([ast.Name(ran, ast.Store())], ast.Constant(i + 1)))
+        self.stmts = outer
+        return ast.Name(res, ast.Load()), ("t", res), ran
+
     def statements(self) -> list[ast.stmt]:
         node = self.node
         value, _ref, expl = self.visit(node.test)
@@ -319,21 +332,16 @@ class _AssertRewriter:
 
     def visit_Call(self, node: ast.Call):
         func, _, func_expl = self.visit(node.func)
-        args, arg_expls = [], []
+        args, keywords, arg_expls = [], [], []
         for a in node.args:
-            if isinstance(a, ast.Starred):
-                v, _, e = self.visit(a.value)
-                args.append(ast.Starred(v, ast.Load()))
-                arg_expls.append(("*", *e))
-            else:
-                v, _, e = self.visit(a)
-                args.append(v)
-                arg_expls.append(e)
-        keywords = []
+            starred = isinstance(a, ast.Starred)
+            value, _, expl = self.visit(a.value if starred else a)
+            args.append(ast.Starred(value, ast.Load()) if starred else value)
+            arg_expls.append(("*", *expl) if starred else expl)
         for kw in node.keywords:
-            v, _, e = self.visit(kw.value)
-            keywords.append(ast.keyword(kw.arg, v))
-            arg_expls.append((f"{kw.arg}=" if kw.arg else "**", *e))
+            value, _, expl = self.visit(kw.value)
+            keywords.append(ast.keyword(kw.arg, value))
+            arg_expls.append((f"{kw.arg}=" if kw.arg else "**", *expl))
         res, ref = self.assign(ast.Call(func, args, keywords))
         r = ("r", ref)
         call_expl: list = [*func_expl, "("]
@@ -358,54 +366,40 @@ class _AssertRewriter:
 
     def visit_BoolOp(self, node: ast.BoolOp):
         """``a and b``: evaluate b only if a is true, and explain only what ran."""
-        res = self.temp()
-        ran = self.temp()  # how many operands were evaluated
-        outer = current = self.stmts
         expls = []
-        for i, operand in enumerate(node.values):
-            self.stmts = current
-            value, _, expl = self.visit(operand)
-            current.append(ast.Assign([ast.Name(res, ast.Store())], value))
-            current.append(ast.Assign([ast.Name(ran, ast.Store())], ast.Constant(i + 1)))
+
+        def operand(expr: ast.expr) -> ast.expr:
+            value, _, expl = self.visit(expr)
             expls.append(tuple(expl))
-            if i < len(node.values) - 1:
-                cond: ast.expr = ast.Name(res, ast.Load())
-                if isinstance(node.op, ast.Or):
-                    cond = ast.UnaryOp(ast.Not(), cond)
-                inner: list[ast.stmt] = []
-                current.append(ast.If(cond, inner, []))
-                current = inner
-        self.stmts = outer
+            return value
+
+        def go_on_if(value: ast.expr) -> ast.expr:
+            return value if isinstance(node.op, ast.And) else ast.UnaryOp(ast.Not(), value)
+
+        res, ref, ran = self.one_by_one([lambda e=e: operand(e) for e in node.values], go_on_if)
         sep = " and " if isinstance(node.op, ast.And) else " or "
-        return ast.Name(res, ast.Load()), ("t", res), ("(", ("ran", sep, ran, tuple(expls)), ")")
+        return res, ref, ("(", ("ran", sep, ran, tuple(expls)), ")")
 
     def visit_Compare(self, node: ast.Compare):
         """Chains short-circuit like Python: ``a < b < c`` stops after a false link."""
         left, lref, lexpl = self.visit(node.left)
-        if len(node.ops) == 1:
-            right, rref, rexpl = self.visit(node.comparators[0])
-            res, ref = self.assign(ast.Compare(left, node.ops, [right]))
-            sym = CMPOP[type(node.ops[0])]
-            return res, ref, (("cmp", sym, lref, rref, (*lexpl, f" {sym} ", *rexpl)),)
-        # A chain: evaluate link by link, stop at the first false one; explain that one.
-        res = self.temp()
-        ran = self.temp()
-        outer = current = self.stmts
         links = []
-        for i, (op, comp) in enumerate(zip(node.ops, node.comparators)):
-            self.stmts = current
-            right, rref, rexpl = self.visit(comp)
-            current.append(ast.Assign([ast.Name(res, ast.Store())], ast.Compare(left, [op], [right])))
-            current.append(ast.Assign([ast.Name(ran, ast.Store())], ast.Constant(i + 1)))
+
+        def link(op: ast.cmpop, comparator: ast.expr) -> ast.expr:
+            nonlocal left, lref, lexpl
+            right, rref, rexpl = self.visit(comparator)
             sym = CMPOP[type(op)]
             links.append((("cmp", sym, lref, rref, (*lexpl, f" {sym} ", *rexpl)),))
-            if i < len(node.ops) - 1:
-                inner: list[ast.stmt] = []
-                current.append(ast.If(ast.Name(res, ast.Load()), inner, []))
-                current = inner
+            value = ast.Compare(left, [op], [right])
             left, lref, lexpl = right, rref, rexpl
-        self.stmts = outer
-        return ast.Name(res, ast.Load()), ("t", res), (("last", ran, tuple(links)),)
+            return value
+
+        if len(node.ops) == 1:
+            res, ref = self.assign(link(node.ops[0], node.comparators[0]))
+            return res, ref, links[0]
+        steps = [lambda op=op, c=c: link(op, c) for op, c in zip(node.ops, node.comparators)]
+        res, ref, ran = self.one_by_one(steps, lambda value: value)
+        return res, ref, (("last", ran, tuple(links)),)  # explain the link that was false
 
     # Expressions with their own scope or evaluation rules are evaluated as a whole.
     visit_Lambda = visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp = generic
@@ -435,7 +429,7 @@ def _set_location(node: ast.AST, like: ast.stmt) -> None:
                 todo.extend(v for v in value if isinstance(v, ast.AST))
 
 
-# --- helpers the rewritten code calls (only on failure, apart from nothing) -------------
+# --- helpers the rewritten code calls, only on failure -------------
 
 
 def saferepr(obj: Any, maxsize: int = MAXSIZE) -> str:
@@ -454,9 +448,6 @@ def saferepr(obj: Any, maxsize: int = MAXSIZE) -> str:
         j = max(0, maxsize - 3 - i)
         text = text[:i] + "..." + text[len(text) - j :]
     return text.replace("\n", "\\n")
-
-
-_saferepr = saferepr
 
 
 _MISSING = object()
@@ -625,14 +616,11 @@ def _diff_dict(left, right) -> list[str]:
     if diff:
         lines.append("Differing items:")
         lines += [f"{{{saferepr(k)}: {saferepr(left[k])}}} != {{{saferepr(k)}: {saferepr(right[k])}}}" for k in diff]
-    only_left = [k for k in left if k not in right]
-    if only_left:
-        lines.append(f"Left contains {len(only_left)} more item{'s' if len(only_left) > 1 else ''}:")
-        lines += _pformat({k: left[k] for k in only_left})
-    only_right = [k for k in right if k not in left]
-    if only_right:
-        lines.append(f"Right contains {len(only_right)} more item{'s' if len(only_right) > 1 else ''}:")
-        lines += _pformat({k: right[k] for k in only_right})
+    for side, one, other in (("Left", left, right), ("Right", right, left)):
+        only = {k: v for k, v in one.items() if k not in other}
+        if only:
+            lines.append(f"{side} contains {len(only)} more item{'s' if len(only) > 1 else ''}:")
+            lines += _pformat(only)
     return lines
 
 
