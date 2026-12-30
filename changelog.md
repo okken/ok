@@ -51,6 +51,8 @@ TEMPLATE_END
 
 ### Fixed
 
+- A `conftest.py` that can't be read (bad permissions, say) stops the run with a
+  clear message instead of a traceback
 - `--pytest-compat` silently skipped tests defined inside a `finally`, `with`,
   `for`, `while`, `match` or `except*` block. pytest runs them, and now ok does
 

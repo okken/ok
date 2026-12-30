@@ -1,6 +1,9 @@
 """@ok.startup (runs once before collection) and @ok.only_if (deselects by condition)."""
 
+from unittest import mock
+
 import ok
+from ok._startup import StartupFailed, startup_conftests
 
 from helpers import run_ok, write
 
@@ -237,6 +240,37 @@ def test_startup_takes_no_arguments(tmp_path):
     code, out = run_ok(tmp_path, "-n0")
     assert code == 1, out
     assert "startup functions take no arguments" in out
+
+
+def test_startup_runs_once_for_two_paths_under_one_conftest(tmp_path):
+    write(tmp_path, {
+        "conftest.py": """
+            import ok
+
+            @ok.startup
+            def thing():
+                return 1
+        """,
+        "test_a.py": """
+            def test_a(thing):
+                assert thing == 1
+        """,
+        "test_b.py": """
+            def test_b(thing):
+                assert thing == 1
+        """,
+    })
+    code, out = run_ok(tmp_path, "test_a.py", "test_b.py", "-n0")
+    assert code == 0, out
+    assert "2 passed" in out
+
+
+def test_conftest_that_cannot_be_read(tmp_path):
+    write(tmp_path, {"conftest.py": "import ok"})
+    # chmod wouldn't stop the read on Windows, or for root.
+    denied = mock.patch("ok._startup.open", create=True, side_effect=PermissionError("denied"))
+    with denied, ok.raises(StartupFailed, match="couldn't read conftest.py: denied"):
+        startup_conftests(str(tmp_path), [str(tmp_path)])
 
 
 def test_startup_in_conftest_above_the_given_path(tmp_path):

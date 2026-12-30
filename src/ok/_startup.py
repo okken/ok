@@ -46,7 +46,10 @@ class Startup:
 
 
 def startup_conftests(root: str, paths: list[str]) -> list[str]:
-    """conftest.py files from the root down to each given path that mention ``startup``, root first."""
+    """conftest.py files from the root down to each given path that mention ``startup``, root first.
+
+    Raises StartupFailed for one that can't be read.
+    """
     root = os.path.abspath(root)
     found: list[str] = []
     for p in paths:
@@ -58,8 +61,8 @@ def startup_conftests(root: str, paths: list[str]) -> list[str]:
             try:
                 with open(c, "rb") as f:
                     mentions = b"startup" in f.read()
-            except OSError:
-                continue
+            except OSError as e:
+                raise StartupFailed(f"[startup] couldn't read {os.path.relpath(c, root)}: {e}") from None
             if mentions:
                 found.append(c)
     return found
