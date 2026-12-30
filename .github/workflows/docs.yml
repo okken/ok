@@ -1,0 +1,58 @@
+name: docs
+
+# Builds the documentation site (zensical.toml, docs/) and publishes it to
+# https://okken.github.io/ok/ from main. Pull requests only build it, which
+# fails on broken links. Needs Settings > Pages > Source: GitHub Actions.
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "docs/**"
+      - zensical.toml
+      - tox.ini
+      - .github/workflows/docs.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}  # let a deploy finish
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Install tox
+        run: uv tool install tox --with tox-uv
+      - name: Build the site
+        run: tox -e docs
+      - uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write  # lets the job prove to Pages that it's this workflow
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: deployment

@@ -8,19 +8,19 @@ that fails. You need Python 3.11 or newer.
 In your project's virtual environment:
 
 ```
-$ pip install ok
+pip install ok
 ```
 
 or, with uv:
 
 ```
-$ uv pip install ok
+uv pip install ok
 ```
 
 Check that it worked:
 
 ```
-$ ok --version
+ok --version
 ```
 
 ## Write a test

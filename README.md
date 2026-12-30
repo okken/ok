@@ -23,7 +23,7 @@ However, if you are trying it out and I change something, and it annoys you, ple
 ok needs Python 3.11 or newer.
 
 ```
-$ pip install ok
+pip install ok
 ```
 
 ## A quick look
@@ -63,6 +63,9 @@ ok: running tests in tests (8 workers)
 through this step by step, including what a failure looks like.
 
 ## Documentation
+
+The documentation is at [okken.github.io/ok](https://okken.github.io/ok/). The same
+pages on GitHub:
 
 * [Getting started](https://github.com/okken/ok/blob/main/docs/getting-started.md)
 * [Writing tests](https://github.com/okken/ok/blob/main/docs/writing-tests.md),
