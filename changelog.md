@@ -51,6 +51,14 @@ TEMPLATE_END
 
 ### Fixed
 
+- A test that called `sys.exit()` on a worker was lost, along with the tests
+  that worker still had to run, and the run could exit 0. It is now an ordinary
+  failure, as in pytest, with `-n0`, with `--pytest-compat` and when listing too
+- A `KeyboardInterrupt` or, with `--pytest-compat`, `pytest.exit()` in a test
+  on a worker stops the run and exits 2, as it already did with `-n0`
+- An error in ok's own worker code is reported and exits 1, instead of leaving
+  tests out of an otherwise clean run
+- Runs with workers no longer hang when ok is started with stdin closed
 - A `conftest.py` that can't be read (bad permissions, say) stops the run with a
   clear message instead of a traceback
 - `--pytest-compat` silently skipped tests defined inside a `finally`, `with`,

@@ -2,7 +2,7 @@ import textwrap
 
 import ok
 
-from helpers import run_ok, write
+from helpers import clean_env, run_ok, write
 
 MODES = ["-n0", "-n2"]
 
@@ -471,3 +471,86 @@ def test_windows_pipe_end_after_last_message_is_eof():
     inbox = _Inbox(Conn([], BrokenPipeError()))
     assert inbox._read_connection() == []
     assert inbox.eof
+
+
+# -- a test that tries to leave must not take other tests, or the exit code, with it --
+
+
+@ok.parametrize("mode", MODES)
+def test_sys_exit_in_a_test_is_a_failure(tmp_path, mode):
+    # On a worker this used to lose the test and those after it, and exit 0.
+    write(tmp_path, {"test_a.py": """
+        import sys
+
+        def test_before(): pass
+
+        def test_exit():
+            sys.exit(0)
+
+        def test_after(): pass
+    """})
+    code, out = run_ok(tmp_path, mode)
+    assert code == 1, out
+    assert "SystemExit: 0" in out
+    assert "1 failed, 2 passed" in out
+
+
+@ok.parametrize("mode", MODES)
+def test_keyboard_interrupt_in_a_test_stops_the_run(tmp_path, mode):
+    write(tmp_path, {"test_a.py": """
+        def test_stop():
+            raise KeyboardInterrupt
+    """})
+    code, out = run_ok(tmp_path, mode)
+    assert code == 2, out
+    assert "interrupted: no tests ran" in out
+
+
+def test_keyboard_interrupt_in_a_condition_stops_the_run(tmp_path):
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        def stop():
+            raise KeyboardInterrupt
+
+        @ok.only_if(stop)
+        def test_a(): pass
+    """})
+    code, out = run_ok(tmp_path, "-n0")
+    assert code == 2, out
+
+
+def test_an_error_in_ok_on_a_worker_is_not_a_clean_run(tmp_path):
+    # Stands in for a bug in ok: a test's result can't be made.
+    write(tmp_path, {
+        "conftest.py": """
+            from ok.execute import Executor
+
+            def broken(*args, **kwargs):
+                raise RuntimeError("a bug in ok")
+
+            Executor._result = broken
+        """,
+        "test_a.py": "def test_a(): pass\n",
+    })
+    code, out = run_ok(tmp_path, "-n1")
+    assert code == 1, out
+    assert "[worker] ok itself failed" in out
+    assert "RuntimeError: a bug in ok" in out
+
+
+def test_workers_start_with_stdin_closed(tmp_path):
+    # As under some daemons. Every worker died at once and was replaced, forever.
+    import os
+    import subprocess
+    import sys
+
+    if os.name == "nt":
+        ok.skip("forked workers are Linux and macOS only")
+    write(tmp_path, {"test_a.py": "def test_a(): pass\n"})
+    close_and_run = "import os, sys; os.close(0); os.execv(sys.executable, [sys.executable, '-m', 'ok', '-n2'])"
+    proc = subprocess.run(
+        [sys.executable, "-c", close_and_run], cwd=tmp_path, capture_output=True, text=True, timeout=30, env=clean_env(),
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "1 passed" in proc.stdout

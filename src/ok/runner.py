@@ -29,6 +29,7 @@ in Python by nature.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import struct
 import sys
@@ -39,7 +40,7 @@ import time
 # first needed and a -n 0 run doesn't pay for them.
 
 from ok.discover import iter_batches, iter_items
-from ok.execute import DESELECTED, ERROR, FAILED, Executor
+from ok.execute import DESELECTED, ERROR, FAILED, Executor, _format_exc
 
 
 class Options:
@@ -156,7 +157,7 @@ def run(opts: Options, reporter) -> Summary:
                 _run_inline(opts, on_result, summary, on_started)
             else:
                 _run_parallel(opts, on_result, summary, on_started)
-    except KeyboardInterrupt:  # pragma: no cover - Ctrl-C
+    except KeyboardInterrupt:  # Ctrl-C, or a test that raised it
         summary.interrupted = True
     finally:
         if started is not None:
@@ -406,6 +407,7 @@ def _worker_main(
     if report_starts:
         ex.on_start = lambda nodeid: conn.send(("started", nodeid))
     source = _LaneSource(tasks, lane) if lane is not None else _SharedSource(tasks)
+    errors = []
     try:
         while not stop.is_set():
             (work, from_lane), first = (first, None) if first else (source.get(), None)
@@ -425,8 +427,12 @@ def _worker_main(
                 if stop.is_set():
                     break
                 _run_one(item, ex, conn, running)
+    except KeyboardInterrupt:  # Ctrl-C, or a test that raised it: the whole run stops
+        conn.send(("interrupted", None))
+    except BaseException as e:  # noqa: BLE001 - tests are lost, so the run must not look clean
+        errors.append("[worker] ok itself failed, so some tests didn't run\n" + _format_exc(e, "worker"))
     finally:
-        conn.send(("done", ex.close()))
+        conn.send(("done", errors + ex.close()))
         conn.close()
 
 
@@ -626,7 +632,9 @@ def _run_parallel(opts: Options, on_result, summary: Summary, on_started=None) -
                         on_started(payload)
                     elif kind == "took":
                         w.batch, w.batch_from_lane = payload
-                    elif kind == "done":
+                    elif kind == "interrupted":
+                        raise KeyboardInterrupt
+                    else:  # done
                         summary.session_errors += payload
                         done = True
                 if done:
@@ -647,7 +655,7 @@ def _run_parallel(opts: Options, on_result, summary: Summary, on_started=None) -
                         new = workers[len(workers) - 1]
                         live[new.wid] = new
                         watch(new)
-    except KeyboardInterrupt:  # pragma: no cover - Ctrl-C
+    except KeyboardInterrupt:  # Ctrl-C, or a test that raised it
         stop.set()
         for w in workers.values():
             w.proc.terminate()
@@ -936,11 +944,10 @@ class _ForkPool:
                 os.close(reader)
                 self.tasks.in_worker()
                 self.lane.in_worker()
-                try:
-                    sys.stdin.close()
-                    sys.stdin = open(os.devnull)
-                except OSError:
-                    pass
+                if sys.stdin is not None:  # None when ok was started with stdin closed
+                    with contextlib.suppress(OSError):
+                        sys.stdin.close()
+                sys.stdin = open(os.devnull)
                 _worker_main(*(args[:5] + (_Fd(writer), args[6], running) + args[8:]))
             except KeyboardInterrupt:  # pragma: no cover - Ctrl-C in a forked worker
                 code = 1

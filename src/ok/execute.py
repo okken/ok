@@ -221,7 +221,7 @@ class Executor:
                         asyncio.run(result)
                 except Skipped as e:
                     outcome, longrepr = SKIPPED, str(e)
-                except (KeyboardInterrupt, SystemExit):
+                except KeyboardInterrupt:
                     raise
                 except BaseException as e:  # noqa: BLE001
                     outcome, longrepr, call_exc = FAILED, _format_exc(e, "call"), e
@@ -370,7 +370,7 @@ def _check_conditions(conditions, given, fparams, startup) -> tuple[str, str] | 
                 return ERROR, _bad_condition_arg(cond, n, given, own, startup)
         try:
             keep = cond.spec.condition(**values)
-        except (KeyboardInterrupt, SystemExit):
+        except KeyboardInterrupt:
             raise
         except BaseException as e:  # noqa: BLE001
             where = f" on fixture {owner.name!r}" if owner is not None else ""

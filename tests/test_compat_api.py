@@ -281,3 +281,48 @@ def test_xfail_mark_added_while_running(tmp_path):
     assert "test_from_the_test XFAIL" in out
     assert "test_added_but_passes XPASS" in out
     assert "test_other_mark_only FAILED" in out
+
+
+# -- tests that try to leave --
+
+
+@ok.parametrize("mode", ["-n0", "-n2"])
+def test_sys_exit_is_a_failure(tmp_path, mode):
+    needs_pytest()
+    write(tmp_path, {
+        "test_a.py": """
+            import sys
+            import pytest
+
+            def test_exit():
+                sys.exit(0)
+
+            @pytest.fixture
+            def leaves():
+                sys.exit(0)
+
+            def test_fixture_exit(leaves): pass
+
+            def test_after(): pass
+        """,
+        "test_b.py": "import sys\nsys.exit(0)\ndef test_never(): pass\n",
+    })
+    code, out = run_ok(tmp_path, "--pytest-compat", mode)
+    assert code == 1, out
+    assert "1 failed, 2 errors, 1 passed" in out
+
+
+@ok.parametrize("mode", ["-n0", "-n2"])
+@ok.parametrize("body", [
+    ok.param("def test_a(): pytest.exit('enough')", id="exit in a test"),
+    ok.param("def test_a(): raise KeyboardInterrupt", id="interrupt in a test"),
+    ok.param("@pytest.fixture\ndef fx(): pytest.exit('enough')\ndef test_a(fx): pass", id="exit in a fixture"),
+    ok.param("@pytest.fixture\ndef fx(): raise KeyboardInterrupt\ndef test_a(fx): pass", id="interrupt in a fixture"),
+    ok.param("raise KeyboardInterrupt\ndef test_a(): pass", id="interrupt in a module"),
+])
+def test_exit_and_interrupt_stop_the_run(tmp_path, mode, body):
+    needs_pytest()
+    (tmp_path / "test_a.py").write_text(f"import pytest\n\n{body}\n")
+    code, out = run_ok(tmp_path, "--pytest-compat", mode)
+    assert code == 2, out
+    assert "interrupted: no tests ran" in out

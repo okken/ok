@@ -1297,7 +1297,7 @@ class CompatExecutor(Executor):
             lookup.add(fixtures_in(vars(module), path))
             ctx = _FileContext(path, module, lookup, _norm_marks(_attr(module, "pytestmark")))
         except BaseException as e:  # noqa: BLE001 - reported for each test of the file
-            if isinstance(e, (KeyboardInterrupt, SystemExit)):
+            if isinstance(e, KeyboardInterrupt):
                 raise
             ctx = _FileContext(path, None, lookup, [], error=e)
         self._contexts[path] = ctx
@@ -1392,7 +1392,7 @@ class CompatExecutor(Executor):
             closure = lookup.closure(autouse + initial, direct)
             cases = self._cases(func, nodeid, marks, lookup, closure, direct)
         except BaseException as e:  # noqa: BLE001
-            if isinstance(e, (KeyboardInterrupt, SystemExit)):
+            if isinstance(e, KeyboardInterrupt):
                 raise
             kind = _outcome_kind(e)
             yield self._result(nodeid, item, SKIPPED if kind == SKIPPED else ERROR, start, longrepr=_format_exc(e, "collect"))
@@ -1547,14 +1547,14 @@ class CompatExecutor(Executor):
                         run.get(n)
                 kwargs = {a: run.get(a) for a in argnames}
             except BaseException as e:  # noqa: BLE001
-                if isinstance(e, (KeyboardInterrupt, SystemExit)):
+                if isinstance(e, KeyboardInterrupt):
                     raise
                 outcome, longrepr, exc_info = self._setup_outcome(e)
             if outcome == PASSED:
                 try:
                     self._invoke(bound, kwargs, run, closure, node)
                 except BaseException as e:  # noqa: BLE001
-                    if isinstance(e, (KeyboardInterrupt, SystemExit)):
+                    if isinstance(e, KeyboardInterrupt):
                         raise
                     exc_info = e
                     kind = _outcome_kind(e)
