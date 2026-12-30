@@ -539,7 +539,7 @@ class _Feeder:
                 self.pending.append(work)
                 if self.chunk() == 1:
                     self._send_pending()
-        except BaseException as e:  # noqa: BLE001 - raised again once the workers are stopped  # pragma: no cover
+        except BaseException as e:  # noqa: BLE001 - raised again once the workers are stopped
             self.error = e
             self.done = True
         return True
@@ -616,7 +616,7 @@ def _run_parallel(opts: Options, on_result, summary: Summary, on_started=None) -
                 waiter.want_write(q, (None, "flush") if waiting else None)
             for w, what in waiter.wait(timeout):
                 if w is None or w.wid not in live:
-                    continue  # pragma: no cover - a late event from a gone worker
+                    continue  # a queue has room (flushed above), or a late event from a gone worker
                 if what == "conn":
                     msgs = w.inbox.read()
                 else:
@@ -648,7 +648,9 @@ def _run_parallel(opts: Options, on_result, summary: Summary, on_started=None) -
                     w.running = _read_running(w.running_buf)
                     if _report_crash(w, on_result, summary):
                         stop.set()
-                    if not stop.is_set():
+                    # One that died before its first test isn't replaced: the next would
+                    # most likely die the same way, and the run would never end.
+                    if w.running is not None and not stop.is_set():
                         # Keep the pool at strength so queued tests still run. The
                         # replacement first runs what was left of the crashed batch.
                         rest = _left_over(w)
@@ -671,13 +673,11 @@ def _run_parallel(opts: Options, on_result, summary: Summary, on_started=None) -
                 w.proc.terminate()
         pool.close()
     if feeder.error is not None:
-        raise feeder.error  # pragma: no cover - discovery itself failed
+        raise feeder.error  # a bug in ok: discovery itself failed
 
 
 def _left_over(w: _Worker) -> list:
     """Tests of a crashed worker's file that never started."""
-    if w.running is None:  # pragma: no cover - a worker died between tests
-        return w.batch  # died after taking the file, before its first test
     ids = [i.nodeid for i in w.batch]
     return w.batch[ids.index(w.running) + 1 :] if w.running in ids else []
 
@@ -686,8 +686,8 @@ def _report_crash(w: _Worker, on_result, summary: Summary) -> bool:
     """Report it as an error of the test that was running; True if the run should stop (-x)."""
     w.proc.join(timeout=1)
     msg = f"worker {w.wid} died (exit code {w.proc.exitcode})"
-    if w.running is None:  # pragma: no cover - a worker died between tests
-        summary.session_errors.append(f"[crash] {msg}")
+    if w.running is None:
+        summary.session_errors.append(f"[crash] {msg} before it ran a test, so some tests may not have run")
         return False
     return on_result(
         {
@@ -835,7 +835,7 @@ class _PipeQueue:
                     raise self.Empty
             head = self._read(4)
             if head is None:
-                return None  # pragma: no cover - the main process is gone
+                return None  # the main process is gone
             body = self._read(_HEADER.unpack(head)[0])
             return None if body is None else self.loads(body)
         finally:
@@ -869,7 +869,7 @@ class _PipeQueue:
         while len(buf) < n:
             chunk = os.read(self.r, n - len(buf))
             if not chunk:
-                return None  # pragma: no cover - the main process is gone
+                return None  # the main process is gone
             buf += chunk
         return buf
 
@@ -945,14 +945,12 @@ class _ForkPool:
                 _worker_main(*(args[:5] + (_Fd(writer), args[6], running) + args[8:]))
             except KeyboardInterrupt:  # pragma: no cover - Ctrl-C in a forked worker
                 code = 1
-            except BaseException:  # noqa: BLE001 - nothing above this frame may run in a worker  # pragma: no cover - a worker failing outside any test
+            except BaseException:  # noqa: BLE001 - nothing above this frame may run in a worker
                 code = 1
-                try:
+                with contextlib.suppress(BaseException):
                     import traceback
 
                     traceback.print_exc()
-                except BaseException:  # noqa: BLE001
-                    pass
             finally:
                 try:
                     sys.stdout.flush()

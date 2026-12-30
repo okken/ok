@@ -1688,12 +1688,11 @@ _BLOCKS = (ast.If, ast.Try, ast.TryStar, ast.With, ast.AsyncWith, ast.For, ast.A
 def _scan(path: str, func_prefixes, class_prefixes) -> tuple[list[tuple[str, int, bool]], bool, _Marked | None]:
     """Tests (functions and classes) in a file, whether it may use a module/class fixture,
     and the marks that may be an ``xdist_group`` (None if there are none)."""
-    with open(path, "rb") as f:
-        source = f.read()
     try:
-        tree = ast.parse(source, filename=path)
-    except SyntaxError as e:
-        return [("<module>", e.lineno or 1, False)], False, None
+        with open(path, "rb") as f:
+            tree = ast.parse(f.read(), filename=path)
+    except (OSError, SyntaxError) as e:  # reported when the file is imported
+        return [("<module>", getattr(e, "lineno", None) or 1, False)], False, None
     found: list[tuple[str, int, bool]] = []
     high_scope = False
     marked = _Marked()

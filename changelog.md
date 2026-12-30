@@ -63,6 +63,10 @@ TEMPLATE_END
 - An interrupted run gives its workers up to a second to tear down their
   fixtures before it stops them
 - `-x` stops the run when a worker crashes, as for any other error
+- A worker that dies before its first test is reported and not replaced. When
+  every worker did, ok replaced them forever
+- A test file that can't be read is an error for that file, like a syntax
+  error, and the other files run. It stopped the whole run with a traceback
 - Runs with workers no longer hang when ok is started with stdin closed
 - A `conftest.py` that can't be read (bad permissions, say) stops the run with a
   clear message instead of a traceback

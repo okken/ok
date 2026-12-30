@@ -698,3 +698,97 @@ def test_the_lambda_in_a_line(line, text):
     from ok.execute import _lambda_text
 
     assert _lambda_text(line) == text
+
+
+# -- when ok's own parts fail --
+
+
+def run_patched(directory, patch, *args):
+    """Run ok in a new process after ``patch``, code that stands in for something going wrong."""
+    import subprocess
+    import sys
+
+    program = f"from ok import runner\n{textwrap.dedent(patch)}\nfrom ok.cli import main\nraise SystemExit(main())"
+    proc = subprocess.run(
+        [sys.executable, "-c", program, *args], cwd=directory, capture_output=True, text=True, timeout=30, env=clean_env(),
+    )
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def test_workers_that_die_at_startup_are_not_replaced_forever(tmp_path):
+    import os
+
+    if os.name == "nt":
+        ok.skip("spawned workers don't inherit the patch")
+    write(tmp_path, {"test_a.py": "def test_a(): pass\n"})
+    code, out = run_patched(tmp_path, """
+        def broken(*args, **kwargs):
+            raise RuntimeError("no worker today")
+
+        runner._executor = broken
+    """, "-n2")
+    assert code == 1, out
+    assert out.count("died (exit code 1) before it ran a test") == 2, out
+    assert "RuntimeError: no worker today" in out  # the workers' own tracebacks
+
+
+def test_an_error_in_discovery_is_raised_once_the_workers_stop(tmp_path):
+    write(tmp_path, {"test_a.py": "def test_a(): pass\n"})
+    code, out = run_patched(tmp_path, """
+        def broken(opts):
+            raise RuntimeError("lost the map")
+            yield
+
+        runner._batches = broken
+    """, "-n2")
+    assert code == 1, out
+    assert "RuntimeError: lost the map" in out
+
+
+@ok.parametrize("args", [["-n0"], ["-n2"], ["--collect-only"], ["--pytest-compat", "-n0"]])
+def test_a_test_file_that_cannot_be_read(tmp_path, args):
+    import importlib.util
+    import os
+
+    if "--pytest-compat" in args and importlib.util.find_spec("pytest") is None:
+        ok.skip("pytest is not installed")
+    write(tmp_path, {"test_a.py": "def test_a(): pass\n", "test_b.py": "def test_b(): pass\n"})
+    (tmp_path / "test_a.py").chmod(0)
+    if os.access(tmp_path / "test_a.py", os.R_OK):
+        ok.skip("nothing is unreadable here (Windows, or running as root)")
+    code, out = run_ok(tmp_path, *args)
+    assert code == 1, out
+    assert "PermissionError" in out and "1 error" in out
+    assert "1 passed" in out or "1 test collected" in out  # test_b
+
+
+def test_a_worker_stops_when_the_main_process_is_gone():
+    import os
+
+    from ok.runner import _PipeQueue
+
+    if os.name == "nt":
+        ok.skip("forked workers are Linux and macOS only")
+    q = _PipeQueue(shared=True)
+    q.put("work")
+    os.write(q.w, b"\xff\x00\x00\x00half a mess")  # it died while writing
+    os.close(q.w)
+    assert q.get() == "work"
+    assert q.get() is None
+    assert q.get() is None  # nothing left at all
+
+
+def test_thousands_of_cases_by_id(tmp_path):
+    # Their ids travel in one message, too big for the queue's pipe to take at once.
+    write(tmp_path, {"test_a.py": """
+        import ok
+
+        @ok.parametrize("n", range(4000))
+        def test_n(n): pass
+    """})
+    ids = [f"test_a.py::test_n[{n}]" for n in range(0, 4000, 2)]
+    long_ids = [f"test_a.py::test_n[{'x' * 90}{n}]" for n in range(1000)]  # no such cases
+    (tmp_path / "ids.txt").write_text("\n".join(ids + long_ids))
+    code, out = run_ok(tmp_path, "-n2", "@ids.txt")
+    assert code == 1, out[-500:]
+    assert "1000 errors, 2000 passed" in out, out[-500:]
