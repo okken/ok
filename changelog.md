@@ -47,13 +47,29 @@ TEMPLATE_END
 
 -->
 
-## [Unreleased]
+## [0.3.3] - 30-Dec-2026
+
+### Highlights
+
+- Documentation has a website: https://okken.github.io/ok/
+- Tests are no longer lost when one of them exits or interrupts a worker
+- Ctrl-C stops the run even while a fixture is being set up or torn down
+
+### Migration Notes
+
+- Some runs that passed may now fail, because ok reports problems it used to
+  miss: a test that calls `sys.exit()` on a worker, and a test that uses an
+  `async def` fixture
+- To replace an `async def` fixture, make it a plain function, or do the async
+  part in the test
 
 ### Changed
 
 - The README is shorter, and the documentation is now in `docs/`, with new pages
   for getting started, writing tests, built-in fixtures and the command line.
   It is also a website: https://okken.github.io/ok/
+- The PyPI page links to the documentation, source, issues, discussions and
+  changelog
 - When `-k` matches nothing, ok says what it looks at: file paths and function
   names, with case, and not parametrized case ids. `ok --help` says so too
 
@@ -84,6 +100,13 @@ TEMPLATE_END
   clear message instead of a traceback
 - `--pytest-compat` silently skipped tests defined inside a `finally`, `with`,
   `for`, `while`, `match` or `except*` block. pytest runs them, and now ok does
+
+### Developer Experience
+
+- ok's tests cover all of its code, on Linux and Windows combined, and CI fails
+  if that drops below 100%
+- Much of ok's code is simpler, with no change to how it's used
+- How to work on ok is in `CONTRIBUTING.md`
 
 ## [0.3.2] 29-Dec-2026
 

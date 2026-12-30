@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ok"
-version = "0.3.3.dev0"
+version = "0.3.3"
 description = "ok: a small, fast, test runner for Python"
 readme = "README.md"
 license = "MIT" 
@@ -21,6 +21,8 @@ classifiers = [
 [project.urls]
 Documentation = "https://okken.github.io/ok/"
 Source = "https://github.com/okken/ok"
+Issues = "https://github.com/okken/ok/issues"
+Discussions = "https://github.com/okken/ok/discussions"
 Changelog = "https://github.com/okken/ok/blob/main/changelog.md"
 
 [project.scripts]
