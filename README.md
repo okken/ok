@@ -72,6 +72,8 @@ pages on GitHub:
   [fixtures](https://github.com/okken/ok/blob/main/docs/fixtures.md) and
   [built-in fixtures](https://github.com/okken/ok/blob/main/docs/built-in-fixtures.md)
 * [Command line options](https://github.com/okken/ok/blob/main/docs/command-line.md)
+* [Using ok with coding agents](https://github.com/okken/ok/blob/main/docs/coding-agents.md):
+  lines for your `AGENTS.md`
 * [ok compared to pytest](https://github.com/okken/ok/blob/main/docs/ok-vs-pytest.md), and
   [running an existing pytest suite with ok](https://github.com/okken/ok/blob/main/docs/pytest-compat.md)
 * [Everything else](https://github.com/okken/ok/blob/main/docs/index.md): soft checks,

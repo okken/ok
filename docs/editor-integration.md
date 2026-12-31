@@ -238,6 +238,16 @@ process crashes, the test it was running gets an `error` result whose
 failing `@ok.startup` function (then no test runs), a session fixture whose
 teardown failed, or a worker that died between tests.
 
+### Warnings
+
+`warning` events come just before `finish`, in runs and listings: something in
+a file that pytest would use and ok ignores, such as a test class. Each has a
+`path`, `line` and `message`. They don't change the exit code.
+
+```
+{"event":"warning","path":"tests/test_users.py","line":8,"message":"test class TestLogin was not run: ok runs only top-level test functions"}
+```
+
 ### Running tests that turn out to be deselected
 
 An editor may run an id that an `only_if` condition drops once startup has

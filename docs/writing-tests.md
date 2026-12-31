@@ -4,7 +4,8 @@
 
 * **Files** named `test_*.py` or `*_test.py`.
 * **Functions** in them whose names start with `test`, at the top level of
-  the file. Test classes aren't supported yet, so ok doesn't run methods.
+  the file. Test classes aren't supported yet, so ok doesn't
+  run methods; it [warns](command-line.md#warnings) when it leaves some out.
 
 ok looks through subdirectories too. It skips hidden directories and ones that
 don't hold your tests: `venv`, `build`, `dist`, `node_modules`,

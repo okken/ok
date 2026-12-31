@@ -73,6 +73,25 @@ deselected.
 
 Set the `NO_COLOR` environment variable to turn off color.
 
+## Warnings
+
+ok warns, before the summary line, about things in your test files that
+pytest would use and ok ignores:
+
+* test classes, whose tests don't run
+* pytest's decorators, such as `@pytest.fixture` and `@pytest.mark.skip`,
+  which do nothing in ok
+
+```
+warnings:
+  tests/test_users.py:8: test class TestLogin was not run: ok runs only top-level test functions
+  tests/test_users.py:15: @pytest.fixture on user does nothing in ok; use @ok.fixture
+To run a pytest suite as it is, use ok --pytest-compat.
+```
+
+Up to 10 are shown and the summary line counts them all. They don't change
+the exit code, and `--pytest-compat` doesn't give them.
+
 ## Exit codes
 
 | code | meaning |
@@ -80,7 +99,7 @@ Set the `NO_COLOR` environment variable to turn off color.
 | 0 | all tests passed |
 | 1 | there were failures or errors |
 | 2 | interrupted |
-| 4 | usage error, such as a path that doesn't exist |
+| 4 | usage error, such as an unknown option or a path that doesn't exist |
 | 5 | no tests found, or all of them were deselected |
 
 Tests run by id that an `@ok.only_if` condition drops are listed with the

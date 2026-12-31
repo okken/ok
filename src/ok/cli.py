@@ -24,8 +24,15 @@ class _Version(argparse.Action):
         parser.exit()
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        """Exit with 4, as for ok's other usage errors; argparse's own 2 means "interrupted" here."""
+        self.print_usage(sys.stderr)
+        self.exit(4, f"{self.prog}: error: {message}\n")
+
+
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(
+    p = _Parser(
         prog="ok",
         description="Run tests. ok?",
         fromfile_prefix_chars="@",

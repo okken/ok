@@ -122,10 +122,11 @@ class _FileInfo:
     follow which fixtures a test reaches without importing anything.
     """
 
-    __slots__ = ("tests", "has_module_fixture", "fixtures", "has_resource", "tree")
+    __slots__ = ("tests", "has_module_fixture", "fixtures", "has_resource", "tree", "ignored")
 
-    def __init__(self, tests, has_module_fixture=False, fixtures=None, tree=None):
+    def __init__(self, tests, has_module_fixture=False, fixtures=None, tree=None, ignored=()):
         self.tests = tests
+        self.ignored = ignored  # what ok leaves out but pytest wouldn't; see _ignored_in
         self.has_module_fixture = has_module_fixture
         self.fixtures = fixtures or {}
         self.has_resource = any(t.resources for t in tests) or any(r for _, r in self.fixtures.values())
@@ -142,13 +143,24 @@ def _scan(path: str) -> _FileInfo:
         return _FileInfo([_Test("<module>", getattr(e, "lineno", None) or 1)])
     tests = []
     fixtures = {}
+    ignored = []
+    pytest_names: dict[str, str] = {}  # what the file calls pytest, or things imported from it
     has_module_fixture = False
     for node in tree.body:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if isinstance(node, ast.ClassDef):
+                methods = _test_methods(node)
+                if methods:
+                    ignored.append((node.name, node.lineno, None, methods))
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                pytest_names.update(_pytest_imports(node))
             continue
         test_resources: tuple[str, ...] = ()
         unknown = []
         for d in node.decorator_list:
+            from_pytest = _pytest_decorator(d, pytest_names) if pytest_names else None
+            if from_pytest:
+                ignored.append((node.name, node.lineno, from_pytest, []))
             name = _call_name(d)
             if name == "fixture":
                 has_module_fixture = has_module_fixture or _is_module_fixture(d)
@@ -161,7 +173,76 @@ def _scan(path: str) -> _FileInfo:
                 unknown.append(d)
         if node.name.startswith("test"):
             tests.append(_Test(node.name, node.lineno, node, test_resources, unknown))
-    return _FileInfo(tests, has_module_fixture, fixtures, tree)
+    return _FileInfo(tests, has_module_fixture, fixtures, tree, ignored)
+
+
+def _test_methods(node: ast.ClassDef) -> list[str]:
+    """The tests pytest would run in a top-level class: ``Test*``, or a subclass of a ``...TestCase``."""
+    if not node.name.startswith("Test") and not any((_call_name(b) or "").endswith("TestCase") for b in node.bases):
+        return []
+    return [n.name for n in node.body
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test")]
+
+
+def _pytest_imports(node: ast.Import | ast.ImportFrom) -> dict[str, str]:
+    """``{"pt": "pytest"}`` for ``import pytest as pt``, ``{"mark": "pytest.mark"}`` for ``from pytest import mark``."""
+    if isinstance(node, ast.Import):
+        return {a.asname or a.name: a.name for a in node.names if a.name == "pytest"}
+    if node.module == "pytest":
+        return {a.asname or a.name: f"pytest.{a.name}" for a in node.names}
+    return {}
+
+
+def _pytest_decorator(decorator: ast.expr, pytest_names: dict[str, str]) -> str | None:
+    """``pytest.fixture`` or ``pytest.mark.skip`` for a decorator that is one, whatever the file calls it."""
+    expr = decorator.func if isinstance(decorator, ast.Call) else decorator
+    attrs = []
+    while isinstance(expr, ast.Attribute):
+        attrs.append(expr.attr)
+        expr = expr.value
+    base = pytest_names.get(getattr(expr, "id", ""))
+    dotted = ".".join([base, *reversed(attrs)]) if base else ""
+    return dotted if dotted == "pytest.fixture" or dotted.startswith("pytest.mark.") else None
+
+
+class Ignored:
+    """What a run or a listing left out, or ran without, that pytest would have used.
+
+    A test class whose tests never run looks just like a passing suite, so
+    these are shown as warnings. ``found`` maps (path, line, message) to None:
+    a dict, so a conftest.py that several directories share is there once.
+    """
+
+    def __init__(self) -> None:
+        self.found: dict[tuple[str, int, str], None] = {}
+
+    def add(self, relpath: str, ignored, names, keyword: str | None = None, whole_file: bool = True) -> None:
+        """Keep what matters to this run from one file's ``_FileInfo.ignored``.
+
+        ``names`` are the tests of the file that were picked; for a
+        conftest.py, those of the test file it applies to. A class counts
+        unless ``-k`` or a test id left it out.
+        """
+        for name, lineno, decorator, methods in ignored:
+            if decorator is None:
+                if whole_file and (not keyword or any(keyword in f"{relpath}::{name}::{m}" for m in methods)):
+                    message = f"test class {name} was not run: ok runs only top-level test functions"
+                    self.found[relpath, lineno, message] = None
+            elif name in names or (names and not name.startswith("test")):
+                message = f"@{decorator} on {name} does nothing in ok"
+                if decorator in _INSTEAD:
+                    message += f"; use {_INSTEAD[decorator]}"
+                self.found[relpath, lineno, message] = None
+
+
+_INSTEAD = {
+    "pytest.fixture": "@ok.fixture",
+    "pytest.mark.parametrize": "@ok.parametrize",
+    "pytest.mark.skip": "ok.skip() in the test",
+    "pytest.mark.skipif": "ok.skip() in the test, or @ok.only_if",
+    "pytest.mark.xfail": "@ok.xfail",
+    "pytest.mark.usefixtures": "a test argument for each fixture",
+}
 
 
 def _resource_mark(expr: ast.expr) -> tuple[str, ...]:
@@ -288,10 +369,12 @@ def conftests_between(root: str, directory: str) -> list[str]:
 class _Conftests:
     """What the conftest.py files that apply to one directory define, taken together."""
 
-    __slots__ = ("has_module_fixture", "fixtures", "has_resource")
+    __slots__ = ("has_module_fixture", "fixtures", "has_resource", "ignored")
 
     def __init__(self, root: str, directory: str):
-        infos = [_scan(c) for c in conftests_between(root, directory)]
+        paths = conftests_between(root, directory)
+        infos = [_scan(c) for c in paths]
+        self.ignored = [(os.path.relpath(c, root), i.ignored) for c, i in zip(paths, infos) if i.ignored]
         self.has_module_fixture = any(i.has_module_fixture for i in infos)
         self.has_resource = any(i.has_resource for i in infos)
         self.fixtures: dict[str, tuple] = {}
@@ -300,20 +383,31 @@ class _Conftests:
 
 
 def iter_items(
-    paths: list[str], keyword: str | None = None, root: str | None = None, select: dict | None = None
+    paths: list[str], keyword: str | None = None, root: str | None = None, select: dict | None = None,
+    ignored: Ignored | None = None,
 ) -> Iterator[Item]:
-    root = root or os.getcwd()
+    root = os.path.abspath(root or os.getcwd())
+    by_dir: dict[str, _Conftests] = {}
     for path in iter_test_files(paths):
         rel = os.path.relpath(path, root)
-        for test, cases in _selected(path, _scan(path).tests, select):
-            item = Item(path, test.name, test.lineno, rel, cases)
-            if keyword and keyword not in item.nodeid:
-                continue
-            yield item
+        info = _scan(path)
+        items = [Item(path, test.name, test.lineno, rel, cases) for test, cases in _selected(path, info.tests, select)]
+        items = [item for item in items if not keyword or keyword in item.nodeid]
+        if ignored is not None:
+            names = {item.name for item in items}
+            if info.ignored:
+                ignored.add(rel, info.ignored, names, keyword, not select or path not in select)
+            directory = os.path.dirname(path)
+            if directory not in by_dir:
+                by_dir[directory] = _Conftests(root, directory)
+            for conftest, found in by_dir[directory].ignored:
+                ignored.add(conftest, found, names, whole_file=False)
+        yield from items
 
 
 def iter_batches(
-    paths: list[str], keyword: str | None = None, root: str | None = None, select: dict | None = None
+    paths: list[str], keyword: str | None = None, root: str | None = None, select: dict | None = None,
+    ignored: Ignored | None = None,
 ) -> Iterator[tuple[Item | list[Item], bool]]:
     """Yield ``(work, uses_resource)`` for workers.
 
@@ -328,6 +422,7 @@ def iter_batches(
     work to the one worker that runs resource tests, one at a time.
 
     ``select`` keeps only the tests (and cases) asked for by id; see ``_selected``.
+    ``ignored`` collects what those files have that ok doesn't use; see ``Ignored``.
     """
     root = os.path.abspath(root or os.getcwd())
     by_dir: dict[str, _Conftests] = {}  # a stat per file and directory above it would add up
@@ -341,6 +436,9 @@ def iter_batches(
             item = Item(path, test.name, test.lineno, rel, cases)
             if not keyword or keyword in item.nodeid:
                 picked.append((test, item))
+        names = {item.name for _, item in picked}
+        if ignored is not None and info.ignored:
+            ignored.add(rel, info.ignored, names, keyword, not select or path not in select)
         if not picked:
             continue
         if info.tree is not None:
@@ -356,6 +454,9 @@ def iter_batches(
         if directory not in by_dir:
             by_dir[directory] = _Conftests(root, directory)
         conftests = by_dir[directory]
+        if ignored is not None:
+            for conftest, found in conftests.ignored:
+                ignored.add(conftest, found, names, whole_file=False)
         uses: set[str] = set()  # names of the tests that use a resource
         if info.has_resource or conftests.has_resource:
             fixtures = {**conftests.fixtures, **info.fixtures}

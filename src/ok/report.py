@@ -24,6 +24,25 @@ def no_match_hint(keyword: str) -> str:
     )
 
 
+MAX_WARNINGS = 10
+
+
+def warning_lines(ignored) -> str:
+    """The warnings for what ok didn't use (``discover.Ignored``), or "" when there are none."""
+    if not ignored.found:
+        return ""
+    lines = [f"  {path}:{line}: {message}" for path, line, message in ignored.found]
+    if len(lines) > MAX_WARNINGS:
+        lines[MAX_WARNINGS:] = [f"  ... and {len(lines) - MAX_WARNINGS} more"]
+    lines.append("To run a pytest suite as it is, use ok --pytest-compat.")
+    return "\n".join(["warnings:", *lines]) + "\n"
+
+
+def warning_count(ignored) -> str:
+    n = len(ignored.found)
+    return f"{n} warning{'s' if n != 1 else ''}"
+
+
 class Reporter:
     def __init__(self, verbose: bool = False):
         self.verbose = verbose
@@ -85,6 +104,10 @@ class Reporter:
             for r in self.deselected:
                 self.write(f"{r['nodeid']} {self._c(WORDS[DESELECTED], DESELECTED)} ({r['longrepr']})\n")
 
+        warnings = warning_lines(summary.ignored)
+        if warnings:
+            self.write("\n" + warnings)
+
         parts = []
         for outcome in (FAILED, ERROR, PASSED, SKIPPED, XFAILED, XPASSED, DESELECTED):
             n = summary.counts.get(outcome, 0)
@@ -93,6 +116,8 @@ class Reporter:
                 parts.append(self._c(f"{n} {word}", outcome))
         if not parts:
             parts.append("no tests ran")
+        if warnings:
+            parts.append(warning_count(summary.ignored))
         line = ", ".join(parts) + f" in {summary.duration:.2f}s"
         if summary.first_result_after is not None:
             line += f" (first result after {summary.first_result_after * 1000:.0f}ms)"

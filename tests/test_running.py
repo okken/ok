@@ -800,7 +800,7 @@ def test_workers_that_die_at_startup_are_not_replaced_forever(tmp_path):
 def test_an_error_in_discovery_is_raised_once_the_workers_stop(tmp_path):
     write(tmp_path, {"test_a.py": "def test_a(): pass\n"})
     code, out = run_patched(tmp_path, """
-        def broken(opts):
+        def broken(opts, ignored):
             raise RuntimeError("lost the map")
             yield
 
