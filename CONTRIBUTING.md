@@ -38,7 +38,8 @@ Windows. macOS is off there for now, so run tox on a Mac.
 The pages in `docs/` are published at [okken.github.io/ok](https://okken.github.io/ok/)
 when a change to them reaches `main`. People read them on GitHub too, so use
 Markdown that works in both places, and indent anything nested in a list by
-four spaces. A new page also needs a line in `nav` in `zensical.toml`.
+four spaces. A new page also needs a line in `nav` in `zensical.toml` and
+one in `docs/llms.txt`, the list of pages for coding agents.
 
 ```
 $ uvx --with tox-uv tox -e docs            # build into site/, failing on broken links

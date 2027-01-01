@@ -90,7 +90,7 @@ class ListCache:
         return self._stamps[path]
 
     def load(self, path: str, conftests: list[str]) -> dict | None:
-        """The cached listing of ``path`` ({"tests", "records"}), or None if it may be stale."""
+        """The cached listing of ``path`` ({"tests", "records", "ignored"}), or None if it may be stale."""
         try:
             with open(_cache_path(path, self.tag), encoding="utf-8") as f:
                 entry = json.load(f)
@@ -138,7 +138,8 @@ class ListCache:
         self._seen_modules = len(names)
         return self._deps
 
-    def store(self, path: str, conftests: list[str], tests: list, records: list[dict]) -> None:
+    def store(self, path: str, conftests: list[str], tests: list, records: list[dict],
+              ignored: list = ()) -> None:
         """Keep the listing of a file that was just imported and listed without errors."""
         deps = self._project_modules()
         if not self.write:
@@ -151,6 +152,7 @@ class ListCache:
             "tests": tests,
             "unchecked": any(r.get("unchecked") for r in records),
             "records": records,
+            "ignored": ignored,
         }
         target = _cache_path(path, self.tag)
         tmp = f"{target}.{os.getpid()}.tmp"

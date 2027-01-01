@@ -47,6 +47,31 @@ TEMPLATE_END
 
 -->
 
+## [Unreleased]
+
+### Highlights
+
+- ok warns about test classes and pytest decorators it ignores, so tests that
+  never ran don't look like tests that passed
+- A docs page for using ok with coding agents, with lines for your `AGENTS.md`
+
+### Migration Notes
+
+- An unknown or invalid option exits with 4 instead of 2
+
+### Added
+
+- Warnings for test classes, which ok doesn't run, and for pytest's decorators
+  and `pytestmark`, which do nothing in ok. They come before the summary line, or as `warning`
+  events with `--json`, and don't change the exit code
+- [Using ok with coding agents](https://okken.github.io/ok/coding-agents/), and
+  an `llms.txt` listing the docs as Markdown
+
+### Fixed
+
+- An unknown or invalid option exits with 4, as documented for usage errors. It
+  exited with 2, which means interrupted
+
 ## [0.3.3] - 30-Dec-2026
 
 ### Highlights

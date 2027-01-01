@@ -1,0 +1,28 @@
+# ok
+
+> ok is a small, fast test runner for Python, with parallel runs built in. It looks like pytest (plain assert, fixtures, conftest.py, parametrize) but is not pytest: tests are top-level functions that use `import ok`, and there are no test classes, marks, plugins or config file.
+
+## Using ok
+
+- [Using ok with coding agents](https://raw.githubusercontent.com/okken/ok/main/docs/coding-agents.md): how ok differs from what an agent expects of pytest, in brief; start here
+- [Getting started](https://raw.githubusercontent.com/okken/ok/main/docs/getting-started.md): install ok, write a test, read a failure
+- [Writing tests](https://raw.githubusercontent.com/okken/ok/main/docs/writing-tests.md): what counts as a test, parametrize, skipping, async
+- [Fixtures](https://raw.githubusercontent.com/okken/ok/main/docs/fixtures.md): setup and cleanup, scopes, conftest.py, parametrized fixtures
+- [Built-in fixtures](https://raw.githubusercontent.com/okken/ok/main/docs/built-in-fixtures.md): tmp_path and check
+- [Asserts, exceptions and soft checks](https://raw.githubusercontent.com/okken/ok/main/docs/asserts.md): failure messages, ok.raises, with check:
+- [Expected failures](https://raw.githubusercontent.com/okken/ok/main/docs/expected-failures.md): @ok.xfail
+- [Shared resources](https://raw.githubusercontent.com/okken/ok/main/docs/shared-resources.md): tests that can't run at the same time
+- [Checking the setup before tests run](https://raw.githubusercontent.com/okken/ok/main/docs/startup-checks.md): @ok.startup and @ok.only_if
+- [Command line](https://raw.githubusercontent.com/okken/ok/main/docs/command-line.md): every option, warnings and the exit codes
+
+## ok and pytest
+
+- [ok compared to pytest](https://raw.githubusercontent.com/okken/ok/main/docs/ok-vs-pytest.md): what's the same, what's different, what's missing
+- [Running an existing pytest suite](https://raw.githubusercontent.com/okken/ok/main/docs/pytest-compat.md): ok --pytest-compat
+
+## Optional
+
+- [Performance](https://raw.githubusercontent.com/okken/ok/main/docs/performance.md): timings against pytest
+- [How it works](https://raw.githubusercontent.com/okken/ok/main/docs/how-it-works.md): discovery, workers and scheduling
+- [Driving ok from an editor](https://raw.githubusercontent.com/okken/ok/main/docs/editor-integration.md): the --json output
+- [ok vs pytest on real projects' suites](https://raw.githubusercontent.com/okken/ok/main/docs/real-suites.md): how those timings are made

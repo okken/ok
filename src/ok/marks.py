@@ -15,7 +15,11 @@ where that name was assigned, through imports of the project's own files,
 parsing each file at most once. It gives up quietly on anything else (a name
 that is computed, an installed package).
 
-Only parallel runs that meet such a decorator import this module.
+``Marks.sources`` follows imports the same way for a fixture, so ok can warn
+when a test uses one that was made with pytest.
+
+Only runs that meet such a decorator, or a test argument that no fixture in
+sight provides, import this module.
 """
 
 from __future__ import annotations
@@ -26,7 +30,7 @@ import os
 TYPE_CHECKING = False
 
 if TYPE_CHECKING:
-    from typing import Callable
+    from typing import Callable, Iterator
 
 
 def dotted(expr: ast.expr) -> list[str] | None:
@@ -62,6 +66,28 @@ class Marks:
         if tree is not None and path not in self._bindings:
             self._bindings[path] = _module_bindings(tree)
         return self._names(expr, path, set())
+
+    def sources(self, path: str, name: str) -> Iterator[tuple[str, str]]:
+        """(file, name there) for each project file that ``name`` in ``path`` may be imported from."""
+        todo = [(path, name)]
+        seen = set()
+        while todo:
+            here = todo.pop(0)
+            if here in seen:  # files that import each other
+                continue
+            seen.add(here)
+            source, name = here
+            bindings, stars = self._read_bindings(source)
+            bound = bindings.get(name)
+            if bound is None:
+                froms = [(level, module, name) for level, module in reversed(stars)]
+            else:
+                froms = [bound[1:]] if bound[0] == "from" else []
+            for level, module, original in froms:
+                file = self._find(source, level, module)
+                if file:
+                    todo.append((file, original))
+                    yield file, original
 
     def _names(self, expr: ast.expr, path: str, seen: set) -> tuple[str, ...]:
         direct = self.read(expr)

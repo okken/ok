@@ -26,6 +26,7 @@ nav = [
     { "Shared resources" = "shared-resources.md" },
     { "Startup checks" = "startup-checks.md" },
     { "Command line" = "command-line.md" },
+    { "Coding agents" = "coding-agents.md" },
   ] },
   { "ok and pytest" = [
     { "ok compared to pytest" = "ok-vs-pytest.md" },

@@ -16,6 +16,7 @@ details may still change.
 * [Shared resources](shared-resources.md): tests that can't run at the same time
 * [Checking the setup before tests run](startup-checks.md): `@ok.startup` and `@ok.only_if`
 * [Command line](command-line.md): every option, and the exit codes
+* [Using ok with coding agents](coding-agents.md): lines for your `AGENTS.md`
 
 ## ok and pytest
 

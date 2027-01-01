@@ -63,6 +63,10 @@ class JsonReporter:
             "line": lineno or None,
         }
 
+    def _warnings(self, ignored) -> None:
+        for path, line, message in ignored.found:
+            self.emit("warning", path=self._rel(path), line=line, message=message)
+
     def _start(self, opts, mode: str) -> None:
         self.root = opts.root
         workers = opts.workers if mode == "run" else 0  # collecting runs in this process
@@ -84,6 +88,7 @@ class JsonReporter:
     def collect_finish(self, c) -> None:
         for err in c.session_errors:
             self.emit("error", id=None, message=_message(err), details=err)
+        self._warnings(c.ignored)
         self.emit("finish", mode="collect", collected=c.count, skipped=c.skipped, errors=c.errors + len(c.session_errors),
                   duration=round(c.duration, 6), exit_code=c.exit_code)
         self.out.flush()
@@ -117,6 +122,7 @@ class JsonReporter:
     def finish(self, summary) -> None:
         for err in summary.session_errors:
             self.emit("error", id=None, message=_message(err), details=err)
+        self._warnings(summary.ignored)
         self.emit("finish", mode="run", counts=summary.counts, duration=round(summary.duration, 6),
                   interrupted=summary.interrupted, exit_code=summary.exit_code)
 

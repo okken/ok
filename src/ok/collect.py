@@ -34,7 +34,7 @@ import os
 import sys
 import time
 
-from ok.discover import NOT_FOUND, Item, _scan, conftests_between, iter_test_files, split_nodeid
+from ok.discover import NOT_FOUND, Ignored, Item, _Conftests, _scan, conftests_between, iter_test_files, split_nodeid
 from ok.execute import (
     ERROR,
     SKIPPED,
@@ -50,7 +50,7 @@ from ok.execute import (
     no_such_test,
 )
 from ok.fixtures import FixtureError
-from ok.report import no_match_hint
+from ok.report import no_match_hint, warning_count, warning_lines
 
 
 class Collection:
@@ -59,6 +59,7 @@ class Collection:
         self.errors = 0
         self.skipped = 0  # files skipped at module level (--pytest-compat)
         self.session_errors: list[str] = []
+        self.ignored = Ignored()  # shown as warnings, as in a run
         self.duration = 0.0
 
     @property
@@ -108,7 +109,7 @@ def _collect_ok(opts, reporter, result: Collection, startup: bool) -> None:
         # Only cache when no startup value can change what a condition says.
         cache = ListCache(opts.root, allow_unchecked=not startup) if not opts.startup else None
         for path in iter_test_files(opts.paths):
-            _report(_list_file(ex, cache, path, opts, check_all=startup), reporter, result)
+            _report(_list_file(ex, cache, path, opts, startup, result.ignored), reporter, result)
         result.session_errors += ex.close()
     except StartupFailed as e:
         result.session_errors.append(str(e))
@@ -117,23 +118,32 @@ def _collect_ok(opts, reporter, result: Collection, startup: bool) -> None:
             result.session_errors += started.finish()
 
 
-def _list_file(ex, cache, path: str, opts, check_all: bool) -> list:
+def _list_file(ex, cache, path: str, opts, check_all: bool, ignored: Ignored) -> list:
     """("test" or "error", record) for one test file: from the cache, or by importing it."""
     root = os.path.abspath(opts.root)
     rel = os.path.relpath(path, root)
-    conftests = conftests_between(root, os.path.dirname(path)) if cache is not None else []
+    conftests = conftests_between(root, os.path.dirname(path))
     entry = cache.load(path, conftests) if cache is not None else None
     if entry is not None:
         tests = entry["tests"]
         found = [("test", r) for r in entry["records"]]
+        unused = entry["ignored"]
     else:
-        tests = [(t.name, t.lineno) for t in _scan(path).tests]
+        info = _scan(path)
+        tests = [(t.name, t.lineno) for t in info.tests]
+        defined = _Conftests(root, os.path.dirname(path))
+        unused = [(rel, info.ignored), *defined.ignored, *ignored.imported(root, path, info, info.tests, defined)]
         found = []
         for name, lineno in tests:
             found += _expand(ex, Item(path, name, lineno, rel), check_all)
         if cache is not None and all(kind == "test" for kind, _ in found):
-            cache.store(path, conftests, tests, [r for _, r in found])
-    return _filter(path, rel, tests, found, opts)
+            cache.store(path, conftests, tests, [r for _, r in found], unused)
+    kept = _filter(path, rel, tests, found, opts)
+    names = {r["name"] for _, r in kept}
+    whole_file = not opts.select or path not in opts.select
+    for source, entries in unused:
+        ignored.add(source, entries, names, opts.keyword, whole_file and source == rel)
+    return kept
 
 
 def _collect_compat(opts, reporter, result: Collection) -> None:
@@ -285,11 +295,16 @@ class TextCollectReporter:
             self.out.write(f"\n_____ ERROR collecting {r['nodeid']}\n{r['longrepr']}\n")
         for err in c.session_errors:
             self.out.write(f"\nERROR\n{err}\n")
+        warnings = warning_lines(c.ignored)
+        if warnings:
+            self.out.write("\n" + warnings)
         line = f"{c.count} test{'s' if c.count != 1 else ''} collected"
         if c.skipped:
             line += f", {c.skipped} skipped"
         if c.errors:
             line += f", {c.errors} error{'s' if c.errors != 1 else ''}"
+        if warnings:
+            line += f", {warning_count(c.ignored)}"
         self.out.write(f"\n{line} in {c.duration:.2f}s\n")
         if self.keyword and c.exit_code == 5:
             self.out.write(no_match_hint(self.keyword) + "\n")

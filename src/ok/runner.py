@@ -40,7 +40,7 @@ import time
 # import and only parallel runs use them, so they're imported where they're
 # first needed and a -n 0 run doesn't pay for them.
 
-from ok.discover import iter_batches, iter_items
+from ok.discover import Ignored, iter_batches, iter_items
 from ok.execute import DESELECTED, ERROR, FAILED, Executor, _format_exc
 
 
@@ -84,17 +84,17 @@ def _executor(opts: Options, worker: str = "main") -> Executor:
     return ex
 
 
-def _batches(opts: Options):
+def _batches(opts: Options, ignored: Ignored | None = None):
     if opts.compat:
         from ok.compat import iter_compat_batches
 
         return iter_compat_batches(opts.paths, opts.keyword, opts.root)
-    return iter_batches(opts.paths, opts.keyword, opts.root, opts.select)
+    return iter_batches(opts.paths, opts.keyword, opts.root, opts.select, ignored)
 
 
-def _items(opts: Options):
+def _items(opts: Options, ignored: Ignored | None = None):
     if not opts.compat:
-        return iter_items(opts.paths, opts.keyword, opts.root, opts.select)
+        return iter_items(opts.paths, opts.keyword, opts.root, opts.select, ignored)
     return (i for work, _ in _batches(opts) for i in (work if isinstance(work, list) else [work]))
 
 
@@ -104,6 +104,7 @@ class Summary:
         self.first_result_after: float | None = None
         self.duration = 0.0
         self.session_errors: list[str] = []
+        self.ignored = Ignored()  # shown as warnings; they don't change the exit code
         self.interrupted = False
         # Tests were asked for by id: an @ok.only_if condition dropping them is an answer, not "no tests".
         self.by_id = False
@@ -169,7 +170,7 @@ def _run_inline(opts: Options, on_result, summary: Summary, on_started=None) -> 
     ex = _executor(opts)
     ex.on_start = on_started
     try:
-        for item in _items(opts):
+        for item in _items(opts, summary.ignored):
             stop = False
             for r in ex.run(item):
                 stop = on_result(r) or stop
@@ -478,8 +479,8 @@ class _Feeder:
     MAX = 16
     STEP_ITEMS = 64  # tests discovered per step, between reads of results
 
-    def __init__(self, opts: Options, tasks, lane):
-        self.work = iter(_batches(opts))
+    def __init__(self, opts: Options, tasks, lane, ignored: Ignored | None = None):
+        self.work = iter(_batches(opts, ignored))
         self.tasks = tasks
         self.lane = lane
         self.pending: list = []  # consecutive single tests from one file, sent together
@@ -567,7 +568,7 @@ class _ParallelRun:
         # first use), so fork happens single-threaded.
         for slot in range(opts.workers):
             self._start_worker(slot)
-        self.feeder = _Feeder(opts, self.pool.tasks, self.pool.lane)
+        self.feeder = _Feeder(opts, self.pool.tasks, self.pool.lane, summary.ignored)
         self.waiter = _Waiter()
         for w in self.workers:
             self._watch(w)
