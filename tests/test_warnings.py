@@ -133,6 +133,84 @@ def test_no_warnings_for_ok_tests_or_other_uses_of_pytest(tmp_path, mode):
     assert "warning" not in out, out
 
 
+@ok.parametrize("mode", MODES)
+def test_pytestmark_does_nothing(tmp_path, mode):
+    write(tmp_path, {
+        "conftest.py": "import pytest\npytestmark = pytest.mark.slow\n",  # pytest ignores it here too
+        "test_a.py": "import pytest\npytestmark = [pytest.mark.skip(reason='later'), pytest.mark.slow]\ndef test_a(): pass\n",
+        "test_b.py": "from marks import slow\nOTHER = 1\npytestmark: object = slow\ndef test_b(): pass\n",
+        "test_c.py": "import pytest\npytestmark = pytest.mark.slow\n",  # nothing for it to apply to
+        "marks.py": "slow = lambda f: f\n",
+    })
+    code, out = run_ok(tmp_path, mode)
+    assert code == 0, out
+    assert sorted(warnings(out)) == [
+        ("test_a.py:2", "pytestmark = pytest.mark.skip does nothing in ok; use ok.skip() in the test"),
+        ("test_a.py:2", "pytestmark = pytest.mark.slow does nothing in ok"),
+        ("test_b.py:3", "pytestmark does nothing in ok"),
+    ], out
+
+
+IMPORTED = {
+    "shared/__init__.py": "from .db import *\n",
+    "shared/db.py": """
+        import pytest
+
+        @pytest.fixture
+        def db(): return 1
+
+        port = 5432
+
+        @pytest.fixture
+        def unused(): return 1
+    """,
+    "shared/web.py": "import pytest\n\n@pytest.fixture\ndef client(): return 1\n",
+    "shared/fine.py": "import ok\n\n@ok.fixture\ndef good(): return 1\n",
+    "conftest.py": "from json import loads\nfrom shared import db, port, unused\nfrom shared.fine import good\n",
+    "test_a.py": """
+        import ok
+        from shared.web import client as web
+
+        nothing = 1
+
+        @ok.fixture
+        def site(web): return web
+
+        def test_db(db): pass
+
+        def test_site(site): pass
+
+        def test_fine(good, tmp_path): pass
+
+        def test_not_fixtures(nothing, nowhere, port, loads): pass
+    """,
+}
+DB = ("shared/db.py:5", "@pytest.fixture on db does nothing in ok; use @ok.fixture")
+CLIENT = ("shared/web.py:4", "@pytest.fixture on client does nothing in ok; use @ok.fixture")
+
+
+@ok.parametrize("mode", MODES)
+@ok.parametrize("args, expected", [
+    ok.param([], [DB, CLIENT], id="all"),
+    ok.param(["test_a.py::test_site"], [CLIENT], id="one test"),
+    ok.param(["test_a.py::test_fine"], [], id="ok's own fixture"),
+    ok.param(["test_a.py::test_gone"], [], id="no such test"),
+])
+def test_pytest_fixtures_that_are_imported(tmp_path, mode, args, expected):
+    write(tmp_path, IMPORTED)
+    _, out = run_ok(tmp_path, mode, *args)
+    found = [(place.replace("\\", "/"), message) for place, message in warnings(out)]
+    assert sorted(found) == expected, out
+
+
+def test_imports_that_go_in_a_circle(tmp_path):
+    from ok.marks import Marks
+
+    write(tmp_path, {"a.py": "from b import x\n", "b.py": "from a import x\n"})
+    a, b = str(tmp_path / "a.py"), str(tmp_path / "b.py")
+    assert list(Marks(str(tmp_path), None).sources(a, "x")) == [(b, "x"), (a, "x")]
+
+
 def test_pytest_compat_runs_them_so_does_not_warn(tmp_path):
     if not has_pytest():
         ok.skip("needs pytest")

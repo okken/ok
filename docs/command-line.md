@@ -80,7 +80,9 @@ pytest would use and ok ignores:
 
 * test classes, whose tests don't run
 * pytest's decorators, such as `@pytest.fixture` and `@pytest.mark.skip`,
-  which do nothing in ok
+  which do nothing in ok. So does `pytestmark`
+* fixtures made with `@pytest.fixture` in a helper module, when a test uses
+  them
 
 ```
 warnings:

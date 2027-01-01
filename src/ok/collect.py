@@ -34,7 +34,7 @@ import os
 import sys
 import time
 
-from ok.discover import NOT_FOUND, Ignored, Item, _scan, conftests_between, iter_test_files, split_nodeid
+from ok.discover import NOT_FOUND, Ignored, Item, _Conftests, _scan, conftests_between, iter_test_files, split_nodeid
 from ok.execute import (
     ERROR,
     SKIPPED,
@@ -131,7 +131,8 @@ def _list_file(ex, cache, path: str, opts, check_all: bool, ignored: Ignored) ->
     else:
         info = _scan(path)
         tests = [(t.name, t.lineno) for t in info.tests]
-        unused = [(rel, info.ignored)] + [(os.path.relpath(c, root), _scan(c).ignored) for c in conftests]
+        defined = _Conftests(root, os.path.dirname(path))
+        unused = [(rel, info.ignored), *defined.ignored, *ignored.imported(root, path, info, info.tests, defined)]
         found = []
         for name, lineno in tests:
             found += _expand(ex, Item(path, name, lineno, rel), check_all)

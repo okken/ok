@@ -61,8 +61,8 @@ TEMPLATE_END
 
 ### Added
 
-- Warnings for test classes, which ok doesn't run, and for pytest's decorators,
-  which do nothing in ok. They come before the summary line, or as `warning`
+- Warnings for test classes, which ok doesn't run, and for pytest's decorators
+  and `pytestmark`, which do nothing in ok. They come before the summary line, or as `warning`
   events with `--json`, and don't change the exit code
 - [Using ok with coding agents](https://okken.github.io/ok/coding-agents/), and
   an `llms.txt` listing the docs as Markdown
